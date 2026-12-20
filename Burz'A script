@@ -1,8 +1,9 @@
 --[[
 BURZ'A hub - shell, menu 1 (ghost tab: sprint / teleport to player), menu 2 (pin tab: pins,
-sprint / teleport to pin), menu 3 (bolt tab: speed, fly, inf jump, fps booster, x-ray),
-menu 4 (CUSTOM SPEED* tab: custom speed player/pin, speed switch item, high jump, Fly V2,
-auto switch item + floating item picker up to 6 items with GO / edit / STOP controls,
+sprint / teleport to pin), menu 3 (bolt tab: speed, fly, inf jump, fps booster, x-ray,
+ESP MENU's: holo char, Athena char, holo nametag; EMOTE MENU's: sleep emote, flying mode,
+walk in air), menu 4 (CUSTOM SPEED* tab: custom speed player/pin, speed switch item, high jump,
+Fly V2, auto switch item + floating item picker up to 6 items with GO / edit / STOP controls,
 plus: buat tombol pintasan pin di layar, auto move recorder maks 3*, hapus pin).
 Client-side Luau in one file; builds a ScreenGui under PlayerGui.
 No game offsets are used. Tunables live in Config; asset ids stay nil until provided.
@@ -18,6 +19,11 @@ local StarterGui = game:GetService("StarterGui")
 local TweenService = game:GetService("TweenService")
 local Lighting = game:GetService("Lighting")
 
+local VirtualInputManager = nil
+pcall(function()
+	VirtualInputManager = game:GetService("VirtualInputManager")
+end)
+
 local LocalPlayer = Players.LocalPlayer
 if not LocalPlayer then
 	error("[Burza] this script must run on the client", 0)
@@ -26,12 +32,11 @@ end
 -- ------------------------------------------------------------------ config
 
 local Config = {
-	Version = "0.4.0",
+	Version = "0.5.0",
 	GuiName = "BurzaHub",
 	SingletonKey = "__BurzaHub",
 	DragThreshold = 6, -- px of movement before a press counts as a drag
 
-	-- "rbxassetid://<id>". nil = not provided yet, a text wordmark is drawn instead.
 	Assets = {
 		Logo = nil,
 		Background = nil,
@@ -43,7 +48,7 @@ local Config = {
 		SidebarWidth = 48,
 		MinScale = 0.5,
 		MaxScale = 1,
-		KeepVisible = 60, -- px of a dragged frame that must stay on screen
+		KeepVisible = 60,
 		RowHeight = 26,
 		RowGap = 4,
 		TabSize = 42,
@@ -52,19 +57,18 @@ local Config = {
 	Bubble = { Size = 44, StartX = 16, StartY = 72 },
 	Picker = { Width = 260, Height = 280 },
 	ItemPicker = { Width = 250, Height = 260, MaxSelected = 6 },
-	ShortcutPins = { Size = 46, StartX = 16, PlusY = 148, GoY = 204 },
-	AutoMove = { MaxSlots = 3, SampleInterval = 0.05 },
+	ShortcutPins = { Size = 46, StartX = 16, PlusY = 148, GoY = 204, ModeY = 260 },
+	AutoMove = { MaxSlots = 3, SampleInterval = 0.03 },
 
-	-- Starting values chosen by me, not measured in any game: tune them on your device.
 	Move = {
-		ArriveDistance = 5, -- studs
-		TeleportOffset = Vector3.new(0, 0, 3), -- target root local space, +Z = behind the target
-		SpamInterval = 0.05, -- seconds between teleports
-		CustomSpeedDefault = 32, -- WalkSpeed until the speed menu exists
+		ArriveDistance = 5,
+		TeleportOffset = Vector3.new(0, 0, 3),
+		SpamInterval = 0.05,
+		CustomSpeedDefault = 32,
 		CustomSpeedMin = 1,
 		CustomSpeedMax = 200,
-		MaxCoordinate = 1e6, -- positions beyond this are treated as invalid
-		WaypointReach = 3, -- studs (flat) at which a waypoint counts as reached
+		MaxCoordinate = 1e6,
+		WaypointReach = 3,
 		MinRepathInterval = 0.25,
 		RepathMaxAge = 1.5,
 		RepathTargetMoved = 8,
@@ -73,7 +77,6 @@ local Config = {
 		MaxPathFailures = 6,
 		FailRetryDelay = 0.4,
 		TargetMissingTimeout = 6,
-		-- documented defaults of PathfindingService:CreatePath
 		Agent = {
 			AgentRadius = 2,
 			AgentHeight = 5,
@@ -83,23 +86,21 @@ local Config = {
 		},
 	},
 
-	-- Menu 2 (pin tab). Values marked "mine" are my starting points, not measured in any game.
 	Pins = {
 		Max = 16,
 		Columns = 8,
-		Rows = 2, -- slots fill column by column: slot 2 sits under slot 1, slot 3 right of slot 1
-		Cell = 40, -- px, base units
+		Rows = 2,
+		Cell = 40,
 		CellGap = 8,
 		BoxHeight = 94,
 		FolderName = "BurzaPins",
-		StandRadius = 3, -- studs, flat distance that counts as standing on a pin (mine)
-		StandHeight = 6, -- studs, vertical tolerance (mine)
-		StandHold = 0.4, -- seconds the character must stay on the pin before a teleport counts as done (mine)
-		RetryDelay = 0.15, -- seconds between teleport attempts (mine)
-		TeleportMaxTries = 5, -- (mine)
-		GroundProbe = 30, -- studs the ground ray looks down from the player root
-		GroundFallback = 3, -- studs below the root, used only when the ray finds no ground (mine)
-		-- My own marker look: only "numbered" is known from the old pintto script.
+		StandRadius = 3,
+		StandHeight = 6,
+		StandHold = 0.4,
+		RetryDelay = 0.15,
+		TeleportMaxTries = 5,
+		GroundProbe = 30,
+		GroundFallback = 3,
 		Marker = {
 			Color = Color3.fromRGB(206, 87, 79),
 			PadDiameter = 4,
@@ -108,7 +109,6 @@ local Config = {
 		},
 	},
 
-	-- Menu 3 (bolt tab) & Menu 4 (CUSTOM SPEED* tab).
 	Speed = { Min = 1, Max = 1000 },
 	Jump = { Min = 1, Max = 500, Default = 75 },
 	Switch = { MinInterval = 0.05, MaxInterval = 30, DefaultInterval = 0.5, MaxItems = 6 },
@@ -116,7 +116,42 @@ local Config = {
 	Sweep = { BatchSize = 2000 },
 	XRay = { Level = 0.5 },
 
-	-- Button animation, seconds and scale (mine).
+	-- Menu 3 ESP & Emote / Physics configs
+	HoloChar = {
+		FillColor = Color3.fromRGB(0, 210, 255),
+		OutlineColor = Color3.fromRGB(140, 245, 255),
+		FillTransparency = 0.55,
+		OutlineTransparency = 0.05,
+		PartTransparency = 0.45,
+	},
+	AthenaChar = {
+		BeamColor = Color3.fromRGB(255, 65, 130),
+		BeamHeight = 140,
+		BeamWidth = 0.28,
+		Transparency = 0.15,
+	},
+	HoloNametag = {
+		MaxDistance = 600,
+		TextColor = Color3.fromRGB(120, 240, 255),
+		StrokeColor = Color3.fromRGB(0, 35, 55),
+		OffsetY = 3.2,
+	},
+	SleepEmote = {
+		HipHeightOffset = -1.65,
+		PitchRad = math.rad(-88),
+	},
+	FlyingMode = {
+		Radius = 18,
+		ImpulseSpeed = 145,
+		UpwardLift = 70,
+		Cooldown = 0.18,
+	},
+	WalkInAir = {
+		FloorSize = Vector3.new(7, 0.5, 7),
+		OffsetY = -3.15,
+		Transparency = 0.72,
+	},
+
 	Anim = { Fast = 0.14, Press = 0.08, Slide = 0.22, PressScale = 0.92 },
 }
 
@@ -158,7 +193,6 @@ local Palette = {
 }
 
 -- ------------------------------------------------------------ pure helpers
--- Nothing in this block touches Roblox objects, so it can be run outside the game.
 
 -- PURE:BEGIN
 local Pure = {}
@@ -369,6 +403,39 @@ function Pure.flyAnimationOffset(elapsed, forward, speed, amp, freq, maxPitch)
 	local bobY = math.sin(elapsed * freq) * amp * speedFactor
 	local pitch = -math.clamp(forward, -1, 1) * maxPitch
 	return bobY, pitch
+end
+
+-- Computes relative delta position from recording start so Auto Move playback does not drift/shrink.
+function Pure.relativeDelta(startX, startY, startZ, curX, curY, curZ)
+	if not (Pure.isFinite(startX) and Pure.isFinite(startY) and Pure.isFinite(startZ)
+		and Pure.isFinite(curX) and Pure.isFinite(curY) and Pure.isFinite(curZ)) then
+		return 0, 0, 0
+	end
+	return curX - startX, curY - startY, curZ - startZ
+end
+
+-- Computes radial fling velocity vector for nearby targets in Flying Mode.
+function Pure.flingVector(dx, dy, dz, radius, impulseSpeed, upwardLift)
+	local distSq = dx * dx + dy * dy + dz * dz
+	if distSq <= 1e-6 or distSq > radius * radius then
+		return nil
+	end
+	local dist = math.sqrt(distSq)
+	local falloff = 1 - (dist / radius) * 0.45
+	local nx, ny, nz = dx / dist, dy / dist, dz / dist
+	local speed = impulseSpeed * falloff
+	return nx * speed, math.max(upwardLift * falloff, ny * speed + upwardLift * 0.5), nz * speed
+end
+
+-- Cycles pin slot index 1..maxSlots for quick pin mode switching.
+function Pure.nextPinIndex(currentIndex, maxSlots)
+	if type(maxSlots) ~= "number" or maxSlots < 1 then
+		return 1
+	end
+	if type(currentIndex) ~= "number" or currentIndex < 1 or currentIndex >= maxSlots then
+		return 1
+	end
+	return currentIndex + 1
 end
 
 function Pure.tabCenterY(index, count, size, gap, height)
@@ -712,8 +779,7 @@ local list = new("ScrollingFrame", {
 customSpeedHeader.Parent = list
 new("UIListLayout", { Padding = UDim.new(0, Config.Window.RowGap), SortOrder = Enum.SortOrder.LayoutOrder }, list)
 
--- Pin selector (menu 2): a box of numbered circles inside the feature list, so it shows on the pin tab only.
-local PinStore = { slots = {}, folder = nil, armed = nil, onChange = nil }
+local PinStore = { slots = {}, folder = nil, armed = nil, activeSlot = 1, onChange = nil }
 local View = { tab = "home", query = "" }
 local pinBoxWidth = Config.Window.Width - Config.Window.SidebarWidth - 20 - 6
 local pinBox = new("Frame", {
@@ -757,6 +823,7 @@ for index = 1, Config.Pins.Max do
 	attachPress(slot)
 	pinSlots[index] = slot
 	track(slot.Activated:Connect(function()
+		PinStore.activeSlot = index
 		PinStore.tap(index)
 	end))
 end
@@ -1029,8 +1096,8 @@ end))
 -- --------------------------------------------------- floating item picker
 
 local ItemState = {
-	selectedOrder = {}, -- ordered array of selected item names, max Config.ItemPicker.MaxSelected (6)
-	selectedSet = {},   -- [itemName] = true
+	selectedOrder = {},
+	selectedSet = {},
 	running = false,
 	paused = false,
 	activeIndex = nil,
@@ -1610,6 +1677,7 @@ function PinStore.add(character, root)
 	end
 
 	PinStore.slots[index] = { position = position, marker = marker }
+	PinStore.activeSlot = index
 	PinStore.refreshUi()
 	return index, markerOk
 end
@@ -2332,6 +2400,7 @@ local function readMoveInput(humanoid, cameraCFrame)
 	return Pure.moveInput(direction.X, direction.Z, look.X, look.Z)
 end
 
+-- Fixed Fly: holds altitude (anchorY) when idle/horizontal and prevents downward drift.
 local function makeFlyFeature()
 	local feature = {
 		id = "fly",
@@ -2343,8 +2412,8 @@ local function makeFlyFeature()
 	local slot = makeSessionSlot()
 
 	function feature.start()
-		local character, humanoid = getParts(LocalPlayer)
-		if not character then
+		local character, humanoid, root = getParts(LocalPlayer)
+		if not character or not humanoid or not root then
 			notify("Fly", "Your character is not ready")
 			Manager.set(feature.id, false)
 			return
@@ -2353,6 +2422,7 @@ local function makeFlyFeature()
 		local active = Session.new()
 		slot.session = active
 		local collide = {}
+		local anchorPos = root.Position
 
 		local function noclip()
 			for _, part in ipairs(character:GetDescendants()) do
@@ -2365,15 +2435,21 @@ local function makeFlyFeature()
 					end
 				end
 			end
+			local currentChar, _, currentRoot = getParts(LocalPlayer)
+			if currentChar == character and currentRoot then
+				currentRoot.AssemblyLinearVelocity = Vector3.zero
+				currentRoot.AssemblyAngularVelocity = Vector3.zero
+			end
 		end
 
 		local function step(dt)
-			local currentCharacter, currentHumanoid, root = getParts(LocalPlayer)
-			if currentCharacter ~= character then
+			local currentCharacter, currentHumanoid, currentRoot = getParts(LocalPlayer)
+			if currentCharacter ~= character or not currentRoot then
 				notify("Fly", "Your character is gone")
 				Manager.set(feature.id, false)
 				return
 			end
+			currentHumanoid:ChangeState(Enum.HumanoidStateType.Physics)
 			local camera = workspace.CurrentCamera
 			if not camera then
 				return
@@ -2384,10 +2460,15 @@ local function makeFlyFeature()
 			local vx, vy, vz = Pure.flyVelocity(right, forward, look.X, look.Y, look.Z,
 				rightVector.X, rightVector.Y, rightVector.Z, Speed.value or Config.Fly.DefaultSpeed,
 				Config.Fly.DeadZone)
-			root.AssemblyLinearVelocity = Vector3.zero
-			root.AssemblyAngularVelocity = Vector3.zero
-			if vx ~= 0 or vy ~= 0 or vz ~= 0 then
-				root.CFrame = root.CFrame + Vector3.new(vx * dt, vy * dt, vz * dt)
+
+			anchorPos = anchorPos + Vector3.new(vx * dt, vy * dt, vz * dt)
+			currentRoot.AssemblyLinearVelocity = Vector3.zero
+			currentRoot.AssemblyAngularVelocity = Vector3.zero
+			local flatLook = Vector3.new(look.X, 0, look.Z)
+			if flatLook.Magnitude > 1e-4 then
+				currentRoot.CFrame = CFrame.lookAt(anchorPos, anchorPos + flatLook.Unit)
+			else
+				currentRoot.CFrame = CFrame.new(anchorPos) * currentRoot.CFrame.Rotation
 			end
 		end
 
@@ -2404,6 +2485,9 @@ local function makeFlyFeature()
 		end)
 		active:onCleanup(function()
 			humanoid.PlatformStand = false
+			pcall(function()
+				humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+			end)
 			for part, value in pairs(collide) do
 				if part.Parent then
 					part.CanCollide = value
@@ -2618,6 +2702,440 @@ local function makeXRayFeature()
 	})
 end
 
+-- ESP MENU's (Menu 3)
+local function makeHoloCharFeature()
+	local feature = {
+		id = "holo_char",
+		category = "bolt",
+		group = "holo_char",
+		name = "holo char",
+		keywords = "holo char hologram esp tembus pandang wallhack karakter avatar",
+		sectionHeader = "ESP MENU's",
+	}
+	local slot = makeSessionSlot()
+
+	function feature.start()
+		local active = Session.new()
+		slot.session = active
+		local folder = new("Folder", { Name = "BurzaHoloChar" }, workspace)
+		local highlights = {}
+		local savedTrans = {}
+
+		local function applyChar(player)
+			if player == LocalPlayer then
+				return
+			end
+			local char = player.Character
+			if not char then
+				return
+			end
+			if not highlights[player] then
+				local hl = new("Highlight", {
+					Name = "Holo_" .. player.Name,
+					Adornee = char,
+					FillColor = Config.HoloChar.FillColor,
+					OutlineColor = Config.HoloChar.OutlineColor,
+					FillTransparency = Config.HoloChar.FillTransparency,
+					OutlineTransparency = Config.HoloChar.OutlineTransparency,
+					DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
+				}, folder)
+				highlights[player] = hl
+			else
+				highlights[player].Adornee = char
+			end
+			for _, part in ipairs(char:GetDescendants()) do
+				if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
+					if savedTrans[part] == nil then
+						savedTrans[part] = part.LocalTransparencyModifier
+					end
+					part.LocalTransparencyModifier = Config.HoloChar.PartTransparency
+				end
+			end
+		end
+
+		local function cleanupPlayer(player)
+			if highlights[player] then
+				highlights[player]:Destroy()
+				highlights[player] = nil
+			end
+		end
+
+		for _, plr in ipairs(Players:GetPlayers()) do
+			if plr ~= LocalPlayer then
+				applyChar(plr)
+				active:connect(plr.CharacterAdded, function()
+					task.wait(0.1)
+					if not active.cancelled then
+						applyChar(plr)
+					end
+				end)
+			end
+		end
+
+		active:connect(Players.PlayerAdded, function(plr)
+			active:connect(plr.CharacterAdded, function()
+				task.wait(0.1)
+				if not active.cancelled then
+					applyChar(plr)
+				end
+			end)
+		end)
+		active:connect(Players.PlayerRemoving, cleanupPlayer)
+
+		active:connect(RunService.Heartbeat, function()
+			for _, plr in ipairs(Players:GetPlayers()) do
+				if plr ~= LocalPlayer and plr.Character then
+					applyChar(plr)
+				end
+			end
+		end)
+
+		active:onCleanup(function()
+			for part, oldMod in pairs(savedTrans) do
+				if part and part.Parent then
+					part.LocalTransparencyModifier = oldMod
+				end
+			end
+			folder:Destroy()
+		end)
+	end
+
+	function feature.stop()
+		slot.stop()
+	end
+
+	return feature
+end
+
+local function makeAthenaCharFeature()
+	local feature = {
+		id = "athena_char",
+		category = "bolt",
+		group = "athena_char",
+		name = "Athena char",
+		keywords = "athena char garis lurus tinggi tracer esp karakter",
+	}
+	local slot = makeSessionSlot()
+
+	function feature.start()
+		local active = Session.new()
+		slot.session = active
+		local folder = new("Folder", { Name = "BurzaAthenaChar" }, workspace)
+		local lines = {}
+
+		local function getOrCreateLine(player)
+			if lines[player] and lines[player].part and lines[player].part.Parent then
+				return lines[player].part
+			end
+			local line = new("Part", {
+				Name = "AthenaLine_" .. player.Name,
+				Anchored = true,
+				CanCollide = false,
+				CanQuery = false,
+				CanTouch = false,
+				CastShadow = false,
+				Material = Enum.Material.Neon,
+				Color = Config.AthenaChar.BeamColor,
+				Transparency = Config.AthenaChar.Transparency,
+				Size = Vector3.new(Config.AthenaChar.BeamWidth, Config.AthenaChar.BeamHeight, Config.AthenaChar.BeamWidth),
+			}, folder)
+			lines[player] = { part = line }
+			return line
+		end
+
+		active:connect(Players.PlayerRemoving, function(plr)
+			if lines[plr] and lines[plr].part then
+				lines[plr].part:Destroy()
+				lines[plr] = nil
+			end
+		end)
+
+		active:connect(RunService.Heartbeat, function()
+			for _, plr in ipairs(Players:GetPlayers()) do
+				if plr ~= LocalPlayer then
+					local _, _, root = getParts(plr)
+					if root then
+						local line = getOrCreateLine(plr)
+						local pos = root.Position + Vector3.new(0, Config.AthenaChar.BeamHeight * 0.5 - 2, 0)
+						line.CFrame = CFrame.new(pos)
+					elseif lines[plr] and lines[plr].part then
+						lines[plr].part:Destroy()
+						lines[plr] = nil
+					end
+				end
+			end
+		end)
+
+		active:onCleanup(function()
+			folder:Destroy()
+		end)
+	end
+
+	function feature.stop()
+		slot.stop()
+	end
+
+	return feature
+end
+
+local function makeHoloNametagFeature()
+	local feature = {
+		id = "holo_nametag",
+		category = "bolt",
+		group = "holo_nametag",
+		name = "holo nametag",
+		keywords = "holo nametag nama user esp jarak jauh tembus pandang",
+	}
+	local slot = makeSessionSlot()
+
+	function feature.start()
+		local active = Session.new()
+		slot.session = active
+		local folder = new("Folder", { Name = "BurzaHoloNametag" }, workspace)
+		local tags = {}
+
+		local function ensureTag(player)
+			if player == LocalPlayer then
+				return nil
+			end
+			local char = player.Character
+			local head = char and (char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart"))
+			if not head or not head:IsA("BasePart") then
+				return nil
+			end
+			local entry = tags[player]
+			if not entry or not entry.gui or not entry.gui.Parent then
+				local gui = new("BillboardGui", {
+					Name = "HoloTag_" .. player.Name,
+					Adornee = head,
+					AlwaysOnTop = true,
+					MaxDistance = Config.HoloNametag.MaxDistance,
+					Size = UDim2.fromOffset(180, 28),
+					StudsOffset = Vector3.new(0, Config.HoloNametag.OffsetY, 0),
+				}, folder)
+				local label = new("TextLabel", {
+					Size = UDim2.fromScale(1, 1),
+					BackgroundTransparency = 1,
+					Text = Pure.playerLabel(player.DisplayName, player.Name),
+					TextColor3 = Config.HoloNametag.TextColor,
+					TextStrokeColor3 = Config.HoloNametag.StrokeColor,
+					TextStrokeTransparency = 0,
+					Font = Enum.Font.GothamBold,
+					TextSize = 14,
+					TextScaled = false,
+				}, gui)
+				entry = { gui = gui, label = label }
+				tags[player] = entry
+			else
+				entry.gui.Adornee = head
+			end
+			return entry
+		end
+
+		active:connect(Players.PlayerRemoving, function(plr)
+			if tags[plr] and tags[plr].gui then
+				tags[plr].gui:Destroy()
+				tags[plr] = nil
+			end
+		end)
+
+		active:connect(RunService.Heartbeat, function()
+			local myChar, _, myRoot = getParts(LocalPlayer)
+			local myPos = myRoot and myRoot.Position or nil
+			for _, plr in ipairs(Players:GetPlayers()) do
+				if plr ~= LocalPlayer then
+					local entry = ensureTag(plr)
+					local _, _, pRoot = getParts(plr)
+					if entry and pRoot then
+						if myPos and myChar then
+							local dist = math.floor((pRoot.Position - myPos).Magnitude)
+							entry.label.Text = string.format("%s [%dm]", Pure.playerLabel(plr.DisplayName, plr.Name), dist)
+						else
+							entry.label.Text = Pure.playerLabel(plr.DisplayName, plr.Name)
+						end
+					elseif entry then
+						entry.label.Text = Pure.playerLabel(plr.DisplayName, plr.Name)
+					end
+				end
+			end
+		end)
+
+		active:onCleanup(function()
+			folder:Destroy()
+		end)
+	end
+
+	function feature.stop()
+		slot.stop()
+	end
+
+	return feature
+end
+
+-- EMOTE MENU's (Menu 3)
+local function makeSleepEmoteFeature()
+	local feature = {
+		id = "sleep_emote",
+		category = "bolt",
+		group = "emote_pose",
+		name = "sleep emote",
+		keywords = "sleep emote tidur terlentang pose rebahan",
+		sectionHeader = "EMOTE MENU's",
+	}
+	local slot = makeSessionSlot()
+
+	function feature.start()
+		local character, humanoid, root = getParts(LocalPlayer)
+		if not character or not humanoid or not root then
+			notify("Sleep Emote", "Character belum siap")
+			Manager.set(feature.id, false)
+			return
+		end
+
+		local active = Session.new()
+		slot.session = active
+		local prevHip = humanoid.HipHeight
+		local prevAutoRotate = humanoid.AutoRotate
+		humanoid.AutoRotate = false
+		humanoid.HipHeight = math.max(0.2, prevHip + Config.SleepEmote.HipHeightOffset)
+
+		active:connect(RunService.Heartbeat, function()
+			local curChar, curHum, curRoot = getParts(LocalPlayer)
+			if curChar ~= character or not curRoot then
+				return
+			end
+			curHum.AutoRotate = false
+			local flatPos = curRoot.Position
+			local look = curRoot.CFrame.LookVector
+			local yaw = math.atan2(-look.X, -look.Z)
+			curRoot.CFrame = CFrame.new(flatPos) * CFrame.Angles(0, yaw, 0) * CFrame.Angles(Config.SleepEmote.PitchRad, 0, 0)
+		end)
+
+		active:onCleanup(function()
+			pcall(function()
+				humanoid.HipHeight = prevHip
+				humanoid.AutoRotate = prevAutoRotate
+				humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+			end)
+		end)
+	end
+
+	function feature.stop()
+		slot.stop()
+	end
+
+	return feature
+end
+
+local function makeFlyingModeFeature()
+	local feature = {
+		id = "flying_mode",
+		category = "bolt",
+		group = "flying_mode",
+		name = "flying mode",
+		keywords = "flying mode mental jauh dorong fling terdekat",
+	}
+	local slot = makeSessionSlot()
+
+	function feature.start()
+		local active = Session.new()
+		slot.session = active
+		local lastHit = {}
+
+		active:connect(RunService.Heartbeat, function()
+			local myChar, _, myRoot = getParts(LocalPlayer)
+			if not myChar or not myRoot then
+				return
+			end
+			local myPos = myRoot.Position
+			local now = os.clock()
+			for _, plr in ipairs(Players:GetPlayers()) do
+				if plr ~= LocalPlayer then
+					local tChar, _, tRoot = getParts(plr)
+					if tChar and tRoot then
+						local last = lastHit[plr] or 0
+						if now - last >= Config.FlyingMode.Cooldown then
+							local d = tRoot.Position - myPos
+							local fx, fy, fz = Pure.flingVector(d.X, d.Y, d.Z,
+								Config.FlyingMode.Radius, Config.FlyingMode.ImpulseSpeed, Config.FlyingMode.UpwardLift)
+							if fx then
+								lastHit[plr] = now
+								pcall(function()
+									tRoot.AssemblyLinearVelocity = Vector3.new(fx, fy, fz)
+									local bv = Instance.new("BodyVelocity")
+									bv.MaxForce = Vector3.new(1e6, 1e6, 1e6)
+									bv.Velocity = Vector3.new(fx, fy, fz)
+									bv.Parent = tRoot
+									task.delay(0.12, function()
+										pcall(function()
+											bv:Destroy()
+										end)
+									end)
+								end)
+							end
+						end
+					end
+				end
+			end
+		end)
+	end
+
+	function feature.stop()
+		slot.stop()
+	end
+
+	return feature
+end
+
+local function makeWalkInAirFeature()
+	local feature = {
+		id = "walk_in_air",
+		category = "bolt",
+		group = "walk_in_air",
+		name = "walk in air",
+		keywords = "walk in air jalan di udara melayang platform tidak jatuh",
+	}
+	local slot = makeSessionSlot()
+
+	function feature.start()
+		local active = Session.new()
+		slot.session = active
+		local floorPart = new("Part", {
+			Name = "BurzaAirFloor",
+			Anchored = true,
+			CanCollide = true,
+			CanQuery = false,
+			CanTouch = false,
+			CastShadow = false,
+			Material = Enum.Material.ForceField,
+			Color = Palette.AccentLight,
+			Transparency = Config.WalkInAir.Transparency,
+			Size = Config.WalkInAir.FloorSize,
+		}, workspace)
+
+		active:connect(RunService.Heartbeat, function()
+			local char, _, root = getParts(LocalPlayer)
+			if not char or not root then
+				floorPart.CanCollide = false
+				return
+			end
+			floorPart.CanCollide = true
+			local pos = root.Position + Vector3.new(0, Config.WalkInAir.OffsetY, 0)
+			floorPart.CFrame = CFrame.new(pos)
+		end)
+
+		active:onCleanup(function()
+			floorPart:Destroy()
+		end)
+	end
+
+	function feature.stop()
+		slot.stop()
+	end
+
+	return feature
+end
+
 -- ---------------------------------------------------------- menu 4 (CUSTOM SPEED*)
 
 local flyV2Speed = nil
@@ -2794,7 +3312,6 @@ local function makeSetHighJumpFeature()
 	return feature
 end
 
--- Fly V2: auto-activates when speed is typed, with animated flight posture and noclip.
 local flyV2AutoTrigger = nil
 
 local function makeFlyV2Feature()
@@ -2865,7 +3382,7 @@ local function makeFlyV2Feature()
 		slot.session = active
 		local collide = {}
 		local elapsed = 0
-		local baseCFrame = root.CFrame
+		local anchorPos = root.Position
 
 		local animator = humanoid:FindFirstChildOfClass("Animator")
 		local savedTrackSpeeds = {}
@@ -2887,6 +3404,11 @@ local function makeFlyV2Feature()
 					end
 				end
 			end
+			local curChar, _, curRoot = getParts(LocalPlayer)
+			if curChar == character and curRoot then
+				curRoot.AssemblyLinearVelocity = Vector3.zero
+				curRoot.AssemblyAngularVelocity = Vector3.zero
+			end
 		end
 
 		local function step(dt)
@@ -2896,6 +3418,7 @@ local function makeFlyV2Feature()
 				Manager.set(feature.id, false)
 				return
 			end
+			currentHumanoid:ChangeState(Enum.HumanoidStateType.Physics)
 			local camera = workspace.CurrentCamera
 			if not camera then
 				return
@@ -2912,20 +3435,21 @@ local function makeFlyV2Feature()
 			local bobY, pitch = Pure.flyAnimationOffset(elapsed, forward, activeSpeed,
 				Config.Fly.BobAmplitude, Config.Fly.BobFrequency, Config.Fly.PitchMaxRad)
 
+			anchorPos = anchorPos + Vector3.new(vx * dt, vy * dt, vz * dt)
 			currentRoot.AssemblyLinearVelocity = Vector3.zero
 			currentRoot.AssemblyAngularVelocity = Vector3.zero
 
-			local moveDelta = Vector3.new(vx * dt, vy * dt, vz * dt)
 			local flatLook = Vector3.new(look.X, 0, look.Z)
 			local facingCFrame = currentRoot.CFrame
 			if flatLook.Magnitude > 1e-4 then
-				facingCFrame = CFrame.lookAt(currentRoot.Position, currentRoot.Position + flatLook.Unit)
+				facingCFrame = CFrame.lookAt(anchorPos, anchorPos + flatLook.Unit)
+			else
+				facingCFrame = CFrame.new(anchorPos) * currentRoot.CFrame.Rotation
 			end
 
-			local nextPos = currentRoot.Position + moveDelta + Vector3.new(0, bobY * dt * 10, 0)
+			local renderPos = anchorPos + Vector3.new(0, bobY, 0)
 			local animTilt = CFrame.Angles(pitch, 0, math.sin(elapsed * Config.Fly.BobFrequency * 0.5) * math.rad(7))
-			baseCFrame = CFrame.lookAt(nextPos, nextPos + facingCFrame.LookVector) * animTilt
-			currentRoot.CFrame = baseCFrame
+			currentRoot.CFrame = CFrame.lookAt(renderPos, renderPos + facingCFrame.LookVector) * animTilt
 		end
 
 		noclip()
@@ -2941,6 +3465,9 @@ local function makeFlyV2Feature()
 		end)
 		active:onCleanup(function()
 			humanoid.PlatformStand = false
+			pcall(function()
+				humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+			end)
 			for trackObj, spd in pairs(savedTrackSpeeds) do
 				pcall(function()
 					if trackObj.IsPlaying then
@@ -2963,7 +3490,6 @@ local function makeFlyV2Feature()
 	return feature
 end
 
--- Auto switch item: controlled by GO (green), edit (yellow/pause), STOP (red), and floating item picker (max 6).
 local autoSwitchRowRefs = {
 	selectedLabel = nil,
 	goBtn = nil,
@@ -3112,9 +3638,9 @@ local function makeAutoSwitchItemFeature()
 	return feature
 end
 
--- ------------------------------------------ new floating widgets (menu 4)
+-- ------------------------------------------ floating widgets (pin shortcut + auto move)
 
--- 1. Floating Pin Shortcuts (+ and GO)
+-- 1. Floating Pin Shortcuts (+, GO, and GANTI MODE PIN)
 local shortcutPlusBtn = new("TextButton", {
 	Name = "ShortcutPinPlus",
 	Position = UDim2.fromOffset(Config.ShortcutPins.StartX, Config.ShortcutPins.PlusY),
@@ -3159,10 +3685,36 @@ local shortcutGoDrag = attachDrag(shortcutGoBtn, shortcutGoBtn, function()
 	return Config.ShortcutPins.Size
 end)
 
--- Floating Pin Selector Popup (opened by shortcut GO button)
+local shortcutModeBtn = new("TextButton", {
+	Name = "ShortcutPinMode",
+	Position = UDim2.fromOffset(Config.ShortcutPins.StartX, Config.ShortcutPins.ModeY),
+	Size = UDim2.fromOffset(Config.ShortcutPins.Size, Config.ShortcutPins.Size),
+	BackgroundColor3 = Palette.BtnEdit,
+	BorderSizePixel = 0,
+	AutoButtonColor = false,
+	Text = "P" .. tostring(PinStore.activeSlot),
+	TextColor3 = Palette.Text,
+	Font = Enum.Font.GothamBlack,
+	TextSize = 13,
+	Active = true,
+	Visible = false,
+	ZIndex = 6,
+}, screenGui)
+new("UICorner", { CornerRadius = UDim.new(0.5, 0) }, shortcutModeBtn)
+new("UIStroke", { Color = Palette.Text, Thickness = 2.5 }, shortcutModeBtn)
+attachPress(shortcutModeBtn)
+local shortcutModeDrag = attachDrag(shortcutModeBtn, shortcutModeBtn, function()
+	return Config.ShortcutPins.Size
+end)
+
+local function syncShortcutModeLabel()
+	shortcutModeBtn.Text = "P" .. tostring(PinStore.activeSlot)
+end
+
+-- Floating Pin Selector Popup (opened by shortcut GO button) + quick mode switch button inside modal
 local pinQuickModal = new("Frame", {
 	Name = "PinQuickModal",
-	Size = UDim2.fromOffset(270, 210),
+	Size = UDim2.fromOffset(270, 238),
 	BackgroundColor3 = Palette.Window,
 	BackgroundTransparency = 0.03,
 	BorderSizePixel = 0,
@@ -3207,9 +3759,25 @@ local pinQuickClose = new("TextButton", {
 	ZIndex = 9,
 }, pinQuickTitleBar)
 
+local pinQuickModeRowBtn = new("TextButton", {
+	Name = "SwitchPinModeBtn",
+	Position = UDim2.fromOffset(10, 34),
+	Size = UDim2.new(1, -20, 0, 24),
+	BackgroundColor3 = Palette.BtnEdit,
+	BorderSizePixel = 0,
+	AutoButtonColor = false,
+	Text = "ganti mode pin: slot " .. tostring(PinStore.activeSlot),
+	TextColor3 = Palette.Text,
+	Font = Enum.Font.GothamBold,
+	TextSize = 11,
+	ZIndex = 9,
+}, pinQuickModal)
+new("UICorner", { CornerRadius = UDim.new(0, 6) }, pinQuickModeRowBtn)
+attachPress(pinQuickModeRowBtn)
+
 local pinQuickGrid = new("Frame", {
-	Position = UDim2.fromOffset(10, 38),
-	Size = UDim2.new(1, -20, 1, -48),
+	Position = UDim2.fromOffset(10, 64),
+	Size = UDim2.new(1, -20, 1, -72),
 	BackgroundTransparency = 1,
 	ZIndex = 8,
 }, pinQuickModal)
@@ -3221,16 +3789,38 @@ new("UIGridLayout", {
 local pinQuickButtons = {}
 local pinQuickTpSlot = makeSessionSlot()
 
+local function cyclePinTargetMode()
+	local nextSlot = Pure.nextPinIndex(PinStore.activeSlot, Config.Pins.Max)
+	PinStore.activeSlot = nextSlot
+	syncShortcutModeLabel()
+	pinQuickModeRowBtn.Text = "ganti mode pin: slot " .. tostring(nextSlot)
+	notify("Pintasan Pin", "Mode ganti pin ke slot " .. tostring(nextSlot))
+end
+
+track(shortcutModeBtn.Activated:Connect(function()
+	if shortcutModeDrag.moved then
+		return
+	end
+	cyclePinTargetMode()
+end))
+
+track(pinQuickModeRowBtn.Activated:Connect(function()
+	cyclePinTargetMode()
+end))
+
 local function refreshPinQuickModal()
+	pinQuickModeRowBtn.Text = "ganti mode pin: slot " .. tostring(PinStore.activeSlot)
+	syncShortcutModeLabel()
 	for _, b in ipairs(pinQuickButtons) do
 		b:Destroy()
 	end
 	pinQuickButtons = {}
 	for i = 1, Config.Pins.Max do
 		local filled = PinStore.get(i) ~= nil
+		local isSelected = (PinStore.activeSlot == i)
 		local btn = new("TextButton", {
 			LayoutOrder = i,
-			BackgroundColor3 = filled and Palette.PinRed or Palette.Row,
+			BackgroundColor3 = isSelected and Palette.Accent or (filled and Palette.PinRed or Palette.Row),
 			BackgroundTransparency = filled and 0.05 or 0.5,
 			BorderSizePixel = 0,
 			AutoButtonColor = false,
@@ -3244,8 +3834,11 @@ local function refreshPinQuickModal()
 		new("UICorner", { CornerRadius = UDim.new(0, 7) }, btn)
 		attachPress(btn)
 		track(btn.Activated:Connect(function()
+			PinStore.activeSlot = i
+			syncShortcutModeLabel()
 			if not PinStore.get(i) then
-				notify("Pins", "Pin " .. i .. " kosong")
+				notify("Pins", "Pin " .. i .. " kosong (mode diganti ke slot " .. i .. ")")
+				refreshPinQuickModal()
 				return
 			end
 			pinQuickModal.Visible = false
@@ -3287,6 +3880,7 @@ track(shortcutPlusBtn.Activated:Connect(function()
 	if not index then
 		notify("Pins", info)
 	else
+		syncShortcutModeLabel()
 		notify("Pins", string.format("Pin %d ditambahkan (%d/%d)", index, PinStore.count(), Config.Pins.Max))
 	end
 end))
@@ -3301,7 +3895,7 @@ track(shortcutGoBtn.Activated:Connect(function()
 	end
 end))
 
--- 2. Floating Delete Pin Modal (opened by "hapus pin")
+-- 2. Floating Delete Pin Modal
 local deletePinModal = new("Frame", {
 	Name = "DeletePinModal",
 	Size = UDim2.fromOffset(270, 210),
@@ -3416,15 +4010,20 @@ PinStore.onChange = function()
 	end
 end
 
--- 3. Auto Move Recorder (top floating controls: Green=Record, Yellow=Pause, Red=Save/Hide)
+-- 3. Auto Move Recorder (fixed drift & held-button/interact replay)
 local AutoMove = {
-	slots = {}, -- [1..3] = { frames = { {cf, jump, toolName, t} }, duration = n }
+	slots = {},
 	recording = false,
 	paused = false,
 	playingSlot = nil,
 	recConn = nil,
+	holdBeganConn = nil,
+	holdEndedConn = nil,
+	heldKeyCodes = {},
+	heldMouseButtons = {},
 	playSlot = makeSessionSlot(),
 	buffer = {},
+	startCF = nil,
 	elapsed = 0,
 	lastSample = 0,
 	onUiSync = nil,
@@ -3494,15 +4093,87 @@ local function syncRecStrokes()
 	recYellowStroke.Transparency = (AutoMove.recording and AutoMove.paused) and 0 or 1
 end
 
+local function releaseAllSyntheticHolds()
+	if not VirtualInputManager then
+		AutoMove.heldKeyCodes = {}
+		AutoMove.heldMouseButtons = {}
+		return
+	end
+	for keyCode in pairs(AutoMove.heldKeyCodes) do
+		pcall(function()
+			VirtualInputManager:SendKeyEvent(false, keyCode, false, game)
+		end)
+	end
+	for mouseType, pos in pairs(AutoMove.heldMouseButtons) do
+		pcall(function()
+			VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, mouseType, false, game, 0)
+		end)
+	end
+	AutoMove.heldKeyCodes = {}
+	AutoMove.heldMouseButtons = {}
+end
+
+local function applySyntheticHoldState(keyList, mouseList)
+	if not VirtualInputManager then
+		return
+	end
+	local wantKey = {}
+	for _, kc in ipairs(keyList or {}) do
+		wantKey[kc] = true
+		if not AutoMove.heldKeyCodes[kc] then
+			AutoMove.heldKeyCodes[kc] = true
+			pcall(function()
+				VirtualInputManager:SendKeyEvent(true, kc, false, game)
+			end)
+		end
+	end
+	for kc in pairs(AutoMove.heldKeyCodes) do
+		if not wantKey[kc] then
+			AutoMove.heldKeyCodes[kc] = nil
+			pcall(function()
+				VirtualInputManager:SendKeyEvent(false, kc, false, game)
+			end)
+		end
+	end
+
+	local wantMouse = {}
+	for _, entry in ipairs(mouseList or {}) do
+		wantMouse[entry.btn] = entry
+		if not AutoMove.heldMouseButtons[entry.btn] then
+			AutoMove.heldMouseButtons[entry.btn] = entry.pos
+			pcall(function()
+				VirtualInputManager:SendMouseButtonEvent(entry.pos.X, entry.pos.Y, entry.btn, true, game, 0)
+			end)
+		end
+	end
+	for btn in pairs(AutoMove.heldMouseButtons) do
+		if not wantMouse[btn] then
+			AutoMove.heldMouseButtons[btn] = nil
+			pcall(function()
+				VirtualInputManager:SendMouseButtonEvent(0, 0, btn, false, game, 0)
+			end)
+		end
+	end
+end
+
 local function stopRecordingLoop()
 	if AutoMove.recConn then
 		AutoMove.recConn:Disconnect()
 		AutoMove.recConn = nil
 	end
+	if AutoMove.holdBeganConn then
+		AutoMove.holdBeganConn:Disconnect()
+		AutoMove.holdBeganConn = nil
+	end
+	if AutoMove.holdEndedConn then
+		AutoMove.holdEndedConn:Disconnect()
+		AutoMove.holdEndedConn = nil
+	end
 end
 
 local function stopAutoMovePlayback()
 	AutoMove.playingSlot = nil
+	releaseAllSyntheticHolds()
 	AutoMove.playSlot.stop()
 	if AutoMove.onUiSync then
 		AutoMove.onUiSync()
@@ -3529,6 +4200,7 @@ local function playAutoMoveSlot(slotIndex)
 
 	local active = Session.new()
 	AutoMove.playSlot.session = active
+	active:onCleanup(releaseAllSyntheticHolds)
 	notify("Auto Move", "Memutar slot " .. slotIndex .. " (berulang)")
 
 	task.spawn(function()
@@ -3536,6 +4208,10 @@ local function playAutoMoveSlot(slotIndex)
 			local idx = 1
 			local loopStart = os.clock()
 			local frames = data.frames
+			local _, _, startRoot = getParts(LocalPlayer)
+			local anchorCF = startRoot and startRoot.CFrame or (data.startCF or CFrame.identity)
+			local recStartCF = data.startCF or frames[1].cf
+
 			while not active.cancelled and idx <= #frames do
 				local character, humanoid, root = getParts(LocalPlayer)
 				if not character or not root then
@@ -3544,8 +4220,16 @@ local function playAutoMoveSlot(slotIndex)
 					local nowElapsed = os.clock() - loopStart
 					local f = frames[idx]
 					if nowElapsed >= f.t then
-						root.CFrame = f.cf
+						local dx, dy, dz = Pure.relativeDelta(
+							recStartCF.Position.X, recStartCF.Position.Y, recStartCF.Position.Z,
+							f.cf.Position.X, f.cf.Position.Y, f.cf.Position.Z
+						)
+						local targetPos = anchorCF.Position + Vector3.new(dx, dy, dz)
+						local _, rotY, rotZ = f.cf:ToEulerAnglesYXZ()
+						local targetCF = CFrame.new(targetPos) * CFrame.fromEulerAnglesYXZ(0, rotY, rotZ)
+						root.CFrame = targetCF
 						root.AssemblyLinearVelocity = Vector3.zero
+						root.AssemblyAngularVelocity = Vector3.zero
 						if f.jump and humanoid then
 							humanoid.Jump = true
 						end
@@ -3555,16 +4239,21 @@ local function playAutoMoveSlot(slotIndex)
 								equipItemByName(f.toolName)
 							end
 						end
+						applySyntheticHoldState(f.heldKeys, f.heldMouse)
 						idx = idx + 1
 					else
 						RunService.Heartbeat:Wait()
 					end
 				end
 			end
+			releaseAllSyntheticHolds()
 			RunService.Heartbeat:Wait()
 		end
 	end)
 end
+
+local activeRecordedKeys = {}
+local activeRecordedMouse = {}
 
 track(recGreenBtn.Activated:Connect(function()
 	if AutoMove.recording then
@@ -3580,15 +4269,43 @@ track(recGreenBtn.Activated:Connect(function()
 		notify("Auto Move", string.format("Slot penuh (maks %d). Hapus salah satu dulu.", Config.AutoMove.MaxSlots))
 		return
 	end
+	local _, _, initRoot = getParts(LocalPlayer)
 	AutoMove.recording = true
 	AutoMove.paused = false
 	AutoMove.buffer = {}
+	AutoMove.startCF = initRoot and initRoot.CFrame or nil
 	AutoMove.elapsed = 0
 	AutoMove.lastSample = -math.huge
+	activeRecordedKeys = {}
+	activeRecordedMouse = {}
 	syncRecStrokes()
 	notify("Auto Move", "Rekaman dimulai...")
 
 	stopRecordingLoop()
+
+	AutoMove.holdBeganConn = UserInputService.InputBegan:Connect(function(input, gameProcessed)
+		if gameProcessed or not AutoMove.recording or AutoMove.paused then
+			return
+		end
+		if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode ~= Enum.KeyCode.Unknown then
+			activeRecordedKeys[input.KeyCode] = true
+		elseif input.UserInputType == Enum.UserInputType.MouseButton1 then
+			activeRecordedMouse[0] = input.Position
+		elseif input.UserInputType == Enum.UserInputType.MouseButton2 then
+			activeRecordedMouse[1] = input.Position
+		end
+	end)
+
+	AutoMove.holdEndedConn = UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.Keyboard then
+			activeRecordedKeys[input.KeyCode] = nil
+		elseif input.UserInputType == Enum.UserInputType.MouseButton1 then
+			activeRecordedMouse[0] = nil
+		elseif input.UserInputType == Enum.UserInputType.MouseButton2 then
+			activeRecordedMouse[1] = nil
+		end
+	end)
+
 	AutoMove.recConn = RunService.Heartbeat:Connect(function(dt)
 		if not AutoMove.recording or AutoMove.paused then
 			return
@@ -3602,11 +4319,24 @@ track(recGreenBtn.Activated:Connect(function()
 		if not character or not root then
 			return
 		end
+		if not AutoMove.startCF then
+			AutoMove.startCF = root.CFrame
+		end
 		local tool = character:FindFirstChildOfClass("Tool")
+		local keySnapshot = {}
+		for kc in pairs(activeRecordedKeys) do
+			table.insert(keySnapshot, kc)
+		end
+		local mouseSnapshot = {}
+		for btn, pos in pairs(activeRecordedMouse) do
+			table.insert(mouseSnapshot, { btn = btn, pos = pos })
+		end
 		table.insert(AutoMove.buffer, {
 			cf = root.CFrame,
 			jump = humanoid and humanoid.Jump or false,
 			toolName = tool and tool.Name or nil,
+			heldKeys = keySnapshot,
+			heldMouse = mouseSnapshot,
 			t = AutoMove.elapsed,
 		})
 	end)
@@ -3624,11 +4354,14 @@ end))
 
 track(recRedBtn.Activated:Connect(function()
 	stopRecordingLoop()
+	activeRecordedKeys = {}
+	activeRecordedMouse = {}
 	if AutoMove.recording and #AutoMove.buffer > 0 then
 		local freeSlot = Pure.firstFreeSlot(AutoMove.slots, Config.AutoMove.MaxSlots)
 		if freeSlot then
 			AutoMove.slots[freeSlot] = {
 				frames = AutoMove.buffer,
+				startCF = AutoMove.startCF or AutoMove.buffer[1].cf,
 				duration = AutoMove.elapsed,
 			}
 			notify("Auto Move", string.format("Rekaman disimpan di slot %d (%d frame)", freeSlot, #AutoMove.buffer))
@@ -3639,6 +4372,7 @@ track(recRedBtn.Activated:Connect(function()
 	AutoMove.recording = false
 	AutoMove.paused = false
 	AutoMove.buffer = {}
+	AutoMove.startCF = nil
 	syncRecStrokes()
 	autoMoveBar.Visible = false
 	if AutoMove.onUiSync then
@@ -3652,17 +4386,20 @@ local function makeShortcutPinsFeature()
 		category = "gear",
 		group = "shortcut_pins",
 		name = "buat tombol pintasan pin di layar",
-		keywords = "shortcut pintasan pin tombol layar + go",
+		keywords = "shortcut pintasan pin tombol layar + go mode",
 	}
 
 	function feature.start()
+		syncShortcutModeLabel()
 		shortcutPlusBtn.Visible = true
 		shortcutGoBtn.Visible = true
+		shortcutModeBtn.Visible = true
 	end
 
 	function feature.stop()
 		shortcutPlusBtn.Visible = false
 		shortcutGoBtn.Visible = false
+		shortcutModeBtn.Visible = false
 		pinQuickModal.Visible = false
 	end
 
@@ -3734,6 +4471,13 @@ Manager.register(makeFlyFeature())
 Manager.register(makeInfiniteJumpFeature())
 Manager.register(makeFpsBoosterFeature())
 Manager.register(makeXRayFeature())
+-- Menu 3 ESP MENU's & EMOTE MENU's
+Manager.register(makeHoloCharFeature())
+Manager.register(makeAthenaCharFeature())
+Manager.register(makeHoloNametagFeature())
+Manager.register(makeSleepEmoteFeature())
+Manager.register(makeFlyingModeFeature())
+Manager.register(makeWalkInAirFeature())
 
 -- Menu 4 (CUSTOM SPEED*) features
 Manager.register(makeSetSpeedToPlayerFeature())
@@ -3833,11 +4577,33 @@ local KNOB_OFF = UDim2.new(1, -41, 0.5, 0)
 local KNOB_ON = UDim2.new(1, -15, 0.5, 0)
 
 for order, feature in ipairs(Manager.features) do
+	if feature.sectionHeader then
+		local secLabel = new("TextLabel", {
+			Name = "Section_" .. feature.id,
+			LayoutOrder = order * 10 - 1,
+			Size = UDim2.new(1, -6, 0, 20),
+			BackgroundTransparency = 1,
+			Text = feature.sectionHeader,
+			TextColor3 = Palette.AccentLight,
+			Font = Enum.Font.GothamBlack,
+			TextSize = 13,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			Visible = false,
+			ZIndex = 2,
+		}, list)
+		table.insert(rows, {
+			frame = secLabel,
+			category = feature.category,
+			haystack = feature.sectionHeader .. " " .. feature.name,
+		})
+	end
+
+	local rowLayoutOrder = order * 10
 	if feature.customWidget == "auto_switch_block" then
 		local blockHeight = 56
 		local block = new("Frame", {
 			Name = "Row_" .. feature.id,
-			LayoutOrder = order,
+			LayoutOrder = rowLayoutOrder,
 			Size = UDim2.new(1, -6, 0, blockHeight),
 			BackgroundTransparency = 1,
 			Visible = false,
@@ -3891,7 +4657,6 @@ for order, feature in ipairs(Manager.features) do
 		attachPress(viewAllBtn)
 		track(viewAllBtn.Activated:Connect(toggleFloatingItemPicker))
 
-		-- Control row: GO (green), edit (yellow/pause), STOP (red)
 		local goBtn = new("TextButton", {
 			Name = "GoButton",
 			Position = UDim2.new(0.34, 0, 0, 28),
@@ -3973,7 +4738,7 @@ for order, feature in ipairs(Manager.features) do
 	elseif feature.customWidget == "auto_move_block" then
 		local block = new("Frame", {
 			Name = "Row_" .. feature.id,
-			LayoutOrder = order,
+			LayoutOrder = rowLayoutOrder,
 			Size = UDim2.new(1, -6, 0, 96),
 			BackgroundTransparency = 1,
 			Visible = false,
@@ -4122,7 +4887,7 @@ for order, feature in ipairs(Manager.features) do
 	elseif feature.customWidget == "hapus_pin_block" then
 		local block = new("Frame", {
 			Name = "Row_" .. feature.id,
-			LayoutOrder = order,
+			LayoutOrder = rowLayoutOrder,
 			Size = UDim2.new(1, -6, 0, Config.Window.RowHeight + 4),
 			BackgroundTransparency = 1,
 			Visible = false,
@@ -4174,7 +4939,7 @@ for order, feature in ipairs(Manager.features) do
 		local isAction = feature.actionLabel ~= nil
 		local frame = new("Frame", {
 			Name = "Row_" .. feature.id,
-			LayoutOrder = order,
+			LayoutOrder = rowLayoutOrder,
 			Size = UDim2.new(1, -6, 0, Config.Window.RowHeight),
 			BackgroundTransparency = 1,
 			Visible = false,
@@ -4402,6 +5167,7 @@ local function applyLayout()
 	reclamp(bubble, Config.Bubble.Size)
 	reclamp(shortcutPlusBtn, Config.ShortcutPins.Size)
 	reclamp(shortcutGoBtn, Config.ShortcutPins.Size)
+	reclamp(shortcutModeBtn, Config.ShortcutPins.Size)
 end
 
 local function bindCamera()
@@ -4419,7 +5185,7 @@ end
 placeCentered(window, windowWidth(), Config.Window.Height * scale)
 placeCentered(picker, pickerWidth(), Config.Picker.Height * scale)
 placeCentered(itemFloating, itemPickerWidth(), Config.ItemPicker.Height * scale)
-placeCentered(pinQuickModal, 270 * scale, 210 * scale)
+placeCentered(pinQuickModal, 270 * scale, 238 * scale)
 placeCentered(deletePinModal, 270 * scale, 210 * scale)
 track(workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(bindCamera))
 bindCamera()
@@ -4462,6 +5228,7 @@ function Burza.destroy()
 	autoMoveBar.Visible = false
 	shortcutPlusBtn.Visible = false
 	shortcutGoBtn.Visible = false
+	shortcutModeBtn.Visible = false
 	for _, connection in ipairs(connections) do
 		connection:Disconnect()
 	end
