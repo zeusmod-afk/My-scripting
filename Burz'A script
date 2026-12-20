@@ -32,10 +32,10 @@ end
 -- ------------------------------------------------------------------ config
 
 local Config = {
-	Version = "0.5.0",
+	Version = "0.5.1",
 	GuiName = "BurzaHub",
 	SingletonKey = "__BurzaHub",
-	DragThreshold = 6, -- px of movement before a press counts as a drag
+	DragThreshold = 6,
 
 	Assets = {
 		Logo = nil,
@@ -116,7 +116,6 @@ local Config = {
 	Sweep = { BatchSize = 2000 },
 	XRay = { Level = 0.5 },
 
-	-- Menu 3 ESP & Emote / Physics configs
 	HoloChar = {
 		FillColor = Color3.fromRGB(0, 210, 255),
 		OutlineColor = Color3.fromRGB(140, 245, 255),
@@ -137,14 +136,14 @@ local Config = {
 		OffsetY = 3.2,
 	},
 	SleepEmote = {
-		HipHeightOffset = -1.65,
-		PitchRad = math.rad(-88),
+		LieOffsetY = -1.85,
+		PitchRad = math.rad(-90),
 	},
 	FlyingMode = {
-		Radius = 18,
-		ImpulseSpeed = 145,
-		UpwardLift = 70,
-		Cooldown = 0.18,
+		TouchRadius = 7.5,
+		FlingSpeed = 240,
+		UpwardSpeed = 125,
+		Cooldown = 0.08,
 	},
 	WalkInAir = {
 		FloorSize = Vector3.new(7, 0.5, 7),
@@ -394,7 +393,6 @@ function Pure.flyVelocity(right, forward, lookX, lookY, lookZ, rightX, rightY, r
 		(lookZ * forward + rightZ * right) * speed
 end
 
--- Computes animated vertical bobbing offset and forward pitch angle for Fly V2.
 function Pure.flyAnimationOffset(elapsed, forward, speed, amp, freq, maxPitch)
 	if not (Pure.isFinite(elapsed) and Pure.isFinite(forward) and Pure.isFinite(speed)) then
 		return 0, 0
@@ -405,7 +403,6 @@ function Pure.flyAnimationOffset(elapsed, forward, speed, amp, freq, maxPitch)
 	return bobY, pitch
 end
 
--- Computes relative delta position from recording start so Auto Move playback does not drift/shrink.
 function Pure.relativeDelta(startX, startY, startZ, curX, curY, curZ)
 	if not (Pure.isFinite(startX) and Pure.isFinite(startY) and Pure.isFinite(startZ)
 		and Pure.isFinite(curX) and Pure.isFinite(curY) and Pure.isFinite(curZ)) then
@@ -414,20 +411,20 @@ function Pure.relativeDelta(startX, startY, startZ, curX, curY, curZ)
 	return curX - startX, curY - startY, curZ - startZ
 end
 
--- Computes radial fling velocity vector for nearby targets in Flying Mode.
-function Pure.flingVector(dx, dy, dz, radius, impulseSpeed, upwardLift)
+-- Computes strong outward + upward fling velocity when a player touches or enters contact radius.
+function Pure.flingVector(dx, dy, dz, radius, flingSpeed, upwardSpeed)
 	local distSq = dx * dx + dy * dy + dz * dz
-	if distSq <= 1e-6 or distSq > radius * radius then
+	if distSq > radius * radius then
 		return nil
 	end
-	local dist = math.sqrt(distSq)
-	local falloff = 1 - (dist / radius) * 0.45
-	local nx, ny, nz = dx / dist, dy / dist, dz / dist
-	local speed = impulseSpeed * falloff
-	return nx * speed, math.max(upwardLift * falloff, ny * speed + upwardLift * 0.5), nz * speed
+	local dist = math.sqrt(math.max(distSq, 1e-6))
+	local nx, nz = dx / dist, dz / dist
+	if dist <= 1e-4 then
+		nx, nz = 0, -1
+	end
+	return nx * flingSpeed, upwardSpeed, nz * flingSpeed
 end
 
--- Cycles pin slot index 1..maxSlots for quick pin mode switching.
 function Pure.nextPinIndex(currentIndex, maxSlots)
 	if type(maxSlots) ~= "number" or maxSlots < 1 then
 		return 1
@@ -443,7 +440,6 @@ function Pure.tabCenterY(index, count, size, gap, height)
 	return (height - total) / 2 + (index - 1) * (size + gap) + size / 2
 end
 
--- Cycles selection index 1..count cleanly.
 function Pure.nextSwitchIndex(currentIndex, count)
 	if type(count) ~= "number" or count <= 0 then
 		return nil
@@ -2400,7 +2396,6 @@ local function readMoveInput(humanoid, cameraCFrame)
 	return Pure.moveInput(direction.X, direction.Z, look.X, look.Z)
 end
 
--- Fixed Fly: holds altitude (anchorY) when idle/horizontal and prevents downward drift.
 local function makeFlyFeature()
 	local feature = {
 		id = "fly",
@@ -2973,6 +2968,7 @@ local function makeHoloNametagFeature()
 end
 
 -- EMOTE MENU's (Menu 3)
+-- Fixed Sleep Emote: locks lying face-up posture without spinning or sliding on the ground.
 local function makeSleepEmoteFeature()
 	local feature = {
 		id = "sleep_emote",
@@ -2994,10 +2990,37 @@ local function makeSleepEmoteFeature()
 
 		local active = Session.new()
 		slot.session = active
-		local prevHip = humanoid.HipHeight
 		local prevAutoRotate = humanoid.AutoRotate
+		local prevWalkSpeed = humanoid.WalkSpeed
+		local prevJumpPower = humanoid.JumpPower
+		local prevJumpHeight = humanoid.JumpHeight
+
 		humanoid.AutoRotate = false
-		humanoid.HipHeight = math.max(0.2, prevHip + Config.SleepEmote.HipHeightOffset)
+		humanoid.WalkSpeed = 0
+		pcall(function()
+			humanoid.JumpPower = 0
+			humanoid.JumpHeight = 0
+		end)
+
+		local animator = humanoid:FindFirstChildOfClass("Animator")
+		local savedSpeeds = {}
+		if animator then
+			for _, trackObj in ipairs(animator:GetPlayingAnimationTracks()) do
+				savedSpeeds[trackObj] = trackObj.Speed
+				trackObj:AdjustSpeed(0)
+			end
+		end
+
+		local look = root.CFrame.LookVector
+		local fixedYaw = math.atan2(-look.X, -look.Z)
+		local anchorLiePos = root.Position + Vector3.new(0, Config.SleepEmote.LieOffsetY, 0)
+		local lieCFrame = CFrame.new(anchorLiePos)
+			* CFrame.Angles(0, fixedYaw, 0)
+			* CFrame.Angles(Config.SleepEmote.PitchRad, 0, 0)
+
+		root.AssemblyLinearVelocity = Vector3.zero
+		root.AssemblyAngularVelocity = Vector3.zero
+		root.CFrame = lieCFrame
 
 		active:connect(RunService.Heartbeat, function()
 			local curChar, curHum, curRoot = getParts(LocalPlayer)
@@ -3005,16 +3028,23 @@ local function makeSleepEmoteFeature()
 				return
 			end
 			curHum.AutoRotate = false
-			local flatPos = curRoot.Position
-			local look = curRoot.CFrame.LookVector
-			local yaw = math.atan2(-look.X, -look.Z)
-			curRoot.CFrame = CFrame.new(flatPos) * CFrame.Angles(0, yaw, 0) * CFrame.Angles(Config.SleepEmote.PitchRad, 0, 0)
+			curHum.WalkSpeed = 0
+			curRoot.AssemblyLinearVelocity = Vector3.zero
+			curRoot.AssemblyAngularVelocity = Vector3.zero
+			curRoot.CFrame = lieCFrame
 		end)
 
 		active:onCleanup(function()
 			pcall(function()
-				humanoid.HipHeight = prevHip
 				humanoid.AutoRotate = prevAutoRotate
+				humanoid.WalkSpeed = prevWalkSpeed
+				humanoid.JumpPower = prevJumpPower
+				humanoid.JumpHeight = prevJumpHeight
+				for trackObj, spd in pairs(savedSpeeds) do
+					if trackObj.IsPlaying then
+						trackObj:AdjustSpeed(spd)
+					end
+				end
 				humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
 			end)
 		end)
@@ -3027,13 +3057,14 @@ local function makeSleepEmoteFeature()
 	return feature
 end
 
+-- Upgraded Flying Mode: flings any nearby/touching player far away on contact.
 local function makeFlyingModeFeature()
 	local feature = {
 		id = "flying_mode",
 		category = "bolt",
 		group = "flying_mode",
 		name = "flying mode",
-		keywords = "flying mode mental jauh dorong fling terdekat",
+		keywords = "flying mode mental jauh dorong fling sentuh kontak",
 	}
 	local slot = makeSessionSlot()
 
@@ -3041,6 +3072,95 @@ local function makeFlyingModeFeature()
 		local active = Session.new()
 		slot.session = active
 		local lastHit = {}
+
+		local function launchPlayer(plr, originPos, now)
+			if not plr or plr == LocalPlayer then
+				return
+			end
+			local last = lastHit[plr] or 0
+			if now - last < Config.FlyingMode.Cooldown then
+				return
+			end
+			local tChar, tHum, tRoot = getParts(plr)
+			if not tChar or not tRoot then
+				return
+			end
+			local d = tRoot.Position - originPos
+			local fx, fy, fz = Pure.flingVector(
+				d.X, d.Y, d.Z,
+				Config.FlyingMode.TouchRadius,
+				Config.FlyingMode.FlingSpeed,
+				Config.FlyingMode.UpwardSpeed
+			)
+			if not fx then
+				return
+			end
+			lastHit[plr] = now
+			pcall(function()
+				if tHum then
+					tHum.Sit = false
+				end
+				local vel = Vector3.new(fx, fy, fz)
+				tRoot.AssemblyAngularVelocity = Vector3.new(math.random(-25, 25), math.random(-25, 25), math.random(-25, 25))
+				tRoot.AssemblyLinearVelocity = vel
+
+				local att0 = Instance.new("Attachment")
+				att0.Name = "BurzaFlingAtt"
+				att0.Parent = tRoot
+
+				local lv = Instance.new("LinearVelocity")
+				lv.Name = "BurzaFlingLV"
+				lv.Attachment0 = att0
+				lv.MaxForce = math.huge
+				lv.VectorVelocity = vel
+				lv.Parent = tRoot
+
+				task.delay(0.14, function()
+					pcall(function()
+						lv:Destroy()
+						att0:Destroy()
+					end)
+				end)
+			end)
+		end
+
+		local function bindCharacterTouch(char)
+			if not char then
+				return
+			end
+			for _, part in ipairs(char:GetDescendants()) do
+				if part:IsA("BasePart") then
+					active:connect(part.Touched, function(hit)
+						if not hit or not hit.Parent then
+							return
+						end
+						local hitModel = hit:FindFirstAncestorOfClass("Model")
+						if not hitModel or hitModel == char then
+							return
+						end
+						local targetPlr = Players:GetPlayerFromCharacter(hitModel)
+						if targetPlr and targetPlr ~= LocalPlayer then
+							local _, _, myRoot = getParts(LocalPlayer)
+							if myRoot then
+								launchPlayer(targetPlr, myRoot.Position, os.clock())
+							end
+						end
+					end)
+				end
+			end
+		end
+
+		bindCharacterTouch(LocalPlayer.Character)
+		active:connect(LocalPlayer.CharacterAdded, function(newChar)
+			task.wait(0.1)
+			if not active.cancelled then
+				bindCharacterTouch(newChar)
+			end
+		end)
+
+		active:connect(Players.PlayerRemoving, function(plr)
+			lastHit[plr] = nil
+		end)
 
 		active:connect(RunService.Heartbeat, function()
 			local myChar, _, myRoot = getParts(LocalPlayer)
@@ -3051,30 +3171,7 @@ local function makeFlyingModeFeature()
 			local now = os.clock()
 			for _, plr in ipairs(Players:GetPlayers()) do
 				if plr ~= LocalPlayer then
-					local tChar, _, tRoot = getParts(plr)
-					if tChar and tRoot then
-						local last = lastHit[plr] or 0
-						if now - last >= Config.FlyingMode.Cooldown then
-							local d = tRoot.Position - myPos
-							local fx, fy, fz = Pure.flingVector(d.X, d.Y, d.Z,
-								Config.FlyingMode.Radius, Config.FlyingMode.ImpulseSpeed, Config.FlyingMode.UpwardLift)
-							if fx then
-								lastHit[plr] = now
-								pcall(function()
-									tRoot.AssemblyLinearVelocity = Vector3.new(fx, fy, fz)
-									local bv = Instance.new("BodyVelocity")
-									bv.MaxForce = Vector3.new(1e6, 1e6, 1e6)
-									bv.Velocity = Vector3.new(fx, fy, fz)
-									bv.Parent = tRoot
-									task.delay(0.12, function()
-										pcall(function()
-											bv:Destroy()
-										end)
-									end)
-								end)
-							end
-						end
-					end
+					launchPlayer(plr, myPos, now)
 				end
 			end
 		end)
@@ -3640,7 +3737,6 @@ end
 
 -- ------------------------------------------ floating widgets (pin shortcut + auto move)
 
--- 1. Floating Pin Shortcuts (+, GO, and GANTI MODE PIN)
 local shortcutPlusBtn = new("TextButton", {
 	Name = "ShortcutPinPlus",
 	Position = UDim2.fromOffset(Config.ShortcutPins.StartX, Config.ShortcutPins.PlusY),
@@ -3711,7 +3807,6 @@ local function syncShortcutModeLabel()
 	shortcutModeBtn.Text = "P" .. tostring(PinStore.activeSlot)
 end
 
--- Floating Pin Selector Popup (opened by shortcut GO button) + quick mode switch button inside modal
 local pinQuickModal = new("Frame", {
 	Name = "PinQuickModal",
 	Size = UDim2.fromOffset(270, 238),
@@ -3895,7 +3990,6 @@ track(shortcutGoBtn.Activated:Connect(function()
 	end
 end))
 
--- 2. Floating Delete Pin Modal
 local deletePinModal = new("Frame", {
 	Name = "DeletePinModal",
 	Size = UDim2.fromOffset(270, 210),
@@ -4010,7 +4104,6 @@ PinStore.onChange = function()
 	end
 end
 
--- 3. Auto Move Recorder (fixed drift & held-button/interact replay)
 local AutoMove = {
 	slots = {},
 	recording = false,
@@ -4471,7 +4564,6 @@ Manager.register(makeFlyFeature())
 Manager.register(makeInfiniteJumpFeature())
 Manager.register(makeFpsBoosterFeature())
 Manager.register(makeXRayFeature())
--- Menu 3 ESP MENU's & EMOTE MENU's
 Manager.register(makeHoloCharFeature())
 Manager.register(makeAthenaCharFeature())
 Manager.register(makeHoloNametagFeature())
@@ -4479,7 +4571,6 @@ Manager.register(makeSleepEmoteFeature())
 Manager.register(makeFlyingModeFeature())
 Manager.register(makeWalkInAirFeature())
 
--- Menu 4 (CUSTOM SPEED*) features
 Manager.register(makeSetSpeedToPlayerFeature())
 Manager.register(makeSetSpeedToPinFeature())
 Manager.register(makeSetSpeedSwitchItemFeature())
@@ -5246,3 +5337,4 @@ end
 
 registry[Config.SingletonKey] = Burza
 return Burza
+2
