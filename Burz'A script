@@ -1374,12 +1374,12 @@ function Manager.set(id, on)
 		return
 	end
 	if on then
+		feature.enabled = true
 		for _, other in ipairs(Manager.features) do
 			if other ~= feature and other.enabled and other.group == feature.group then
 				Manager.set(other.id, false)
 			end
 		end
-		feature.enabled = true
 		if feature.ui then
 			feature.ui.setOn(true)
 		end
@@ -1387,7 +1387,11 @@ function Manager.set(id, on)
 		if not ok then
 			warn("[Burza] " .. feature.name .. " failed to start: " .. tostring(err))
 			notify("Burza", feature.name .. " failed to start")
-			Manager.set(id, false)
+			feature.enabled = false
+			if feature.ui then
+				feature.ui.setOn(false)
+			end
+			pcall(feature.stop)
 		end
 	else
 		feature.enabled = false
@@ -2145,7 +2149,9 @@ local function runPinTeleport(session, featureId, index)
 
 	local function finish(message)
 		notify("TP", message)
-		Manager.set(featureId, false)
+		if featureId then
+			Manager.set(featureId, false)
+		end
 	end
 
 	while not session.cancelled do
@@ -2578,6 +2584,9 @@ local function makeSweepFeature(def)
 			end
 		end
 		local function apply(instance)
+			if active.cancelled then
+				return
+			end
 			pcall(def.apply, instance, set)
 		end
 
@@ -2717,7 +2726,7 @@ local function makeHoloCharFeature()
 		local savedTrans = {}
 
 		local function applyChar(player)
-			if player == LocalPlayer then
+			if player == LocalPlayer or active.cancelled then
 				return
 			end
 			local char = player.Character
@@ -2755,26 +2764,24 @@ local function makeHoloCharFeature()
 			end
 		end
 
-		for _, plr in ipairs(Players:GetPlayers()) do
-			if plr ~= LocalPlayer then
-				applyChar(plr)
-				active:connect(plr.CharacterAdded, function()
-					task.wait(0.1)
-					if not active.cancelled then
-						applyChar(plr)
-					end
-				end)
+		local function bindPlayer(plr)
+			if plr == LocalPlayer then
+				return
 			end
-		end
-
-		active:connect(Players.PlayerAdded, function(plr)
+			applyChar(plr)
 			active:connect(plr.CharacterAdded, function()
 				task.wait(0.1)
 				if not active.cancelled then
 					applyChar(plr)
 				end
 			end)
-		end)
+		end
+
+		for _, plr in ipairs(Players:GetPlayers()) do
+			bindPlayer(plr)
+		end
+
+		active:connect(Players.PlayerAdded, bindPlayer)
 		active:connect(Players.PlayerRemoving, cleanupPlayer)
 
 		active:connect(RunService.Heartbeat, function()
@@ -3074,7 +3081,7 @@ local function makeFlyingModeFeature()
 		local lastHit = {}
 
 		local function launchPlayer(plr, originPos, now)
-			if not plr or plr == LocalPlayer then
+			if not plr or plr == LocalPlayer or active.cancelled then
 				return
 			end
 			local last = lastHit[plr] or 0
@@ -3111,6 +3118,7 @@ local function makeFlyingModeFeature()
 				local lv = Instance.new("LinearVelocity")
 				lv.Name = "BurzaFlingLV"
 				lv.Attachment0 = att0
+				lv.RelativeTo = Enum.ActuatorRelativeTo.World
 				lv.MaxForce = math.huge
 				lv.VectorVelocity = vel
 				lv.Parent = tRoot
@@ -3125,13 +3133,13 @@ local function makeFlyingModeFeature()
 		end
 
 		local function bindCharacterTouch(char)
-			if not char then
+			if not char or active.cancelled then
 				return
 			end
 			for _, part in ipairs(char:GetDescendants()) do
 				if part:IsA("BasePart") then
 					active:connect(part.Touched, function(hit)
-						if not hit or not hit.Parent then
+						if active.cancelled or not hit or not hit.Parent then
 							return
 						end
 						local hitModel = hit:FindFirstAncestorOfClass("Model")
@@ -3944,7 +3952,7 @@ local function refreshPinQuickModal()
 				local active = Session.new()
 				pinQuickTpSlot.session = active
 				task.spawn(function()
-					local ok, err = pcall(runPinTeleport, active, "pin_tp", i)
+					local ok, err = pcall(runPinTeleport, active, nil, i)
 					if not ok then
 						warn("[Burza] quick pin tp error: " .. tostring(err))
 					end
@@ -5337,4 +5345,3 @@ end
 
 registry[Config.SingletonKey] = Burza
 return Burza
-2
