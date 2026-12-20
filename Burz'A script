@@ -112,7 +112,18 @@ local Config = {
 	Speed = { Min = 1, Max = 1000 },
 	Jump = { Min = 1, Max = 500, Default = 75 },
 	Switch = { MinInterval = 0.05, MaxInterval = 30, DefaultInterval = 0.5, MaxItems = 6 },
-	Fly = { DefaultSpeed = 50, DeadZone = 0.05, BobAmplitude = 0.22, BobFrequency = 5.5, PitchMaxRad = math.rad(28) },
+	Fly = {
+		DefaultSpeed = 50,
+		DeadZone = 0.05,
+		BobAmplitude = 0.22,
+		BobFrequency = 5.5,
+		PitchMaxRad = math.rad(28),
+		TouchRadius = 8,
+		FlingSpeed = 4500,
+		UpwardSpeed = 2500,
+		SpinSpeed = 950,
+		Cooldown = 0.06,
+	},
 	Sweep = { BatchSize = 2000 },
 	XRay = { Level = 0.5 },
 
@@ -2402,13 +2413,14 @@ local function readMoveInput(humanoid, cameraCFrame)
 	return Pure.moveInput(direction.X, direction.Z, look.X, look.Z)
 end
 
+-- Upgraded Fly: fly + noclip + high-momentum collision fling against nearby/touching players.
 local function makeFlyFeature()
 	local feature = {
 		id = "fly",
 		category = "bolt",
 		group = "movement",
 		name = "fly and wall hack (just mobile)",
-		keywords = "fly terbang noclip wall tembok hack mobile",
+		keywords = "fly terbang noclip wall tembok hack mobile fling mental",
 	}
 	local slot = makeSessionSlot()
 
@@ -2424,6 +2436,37 @@ local function makeFlyFeature()
 		slot.session = active
 		local collide = {}
 		local anchorPos = root.Position
+		local lastFlingAt = {}
+
+		local function applyFlingImpulse(targetPlr, now)
+			if not targetPlr or targetPlr == LocalPlayer or active.cancelled then
+				return
+			end
+			if now - (lastFlingAt[targetPlr] or 0) < Config.Fly.Cooldown then
+				return
+			end
+			local tChar, _, tRoot = getParts(targetPlr)
+			if not tChar or not tRoot then
+				return
+			end
+			local curChar, _, curRoot = getParts(LocalPlayer)
+			if curChar ~= character or not curRoot then
+				return
+			end
+			local d = tRoot.Position - curRoot.Position
+			local fx, fy, fz = Pure.flingVector(
+				d.X, d.Y, d.Z,
+				Config.Fly.TouchRadius,
+				Config.Fly.FlingSpeed,
+				Config.Fly.UpwardSpeed
+			)
+			if not fx then
+				return
+			end
+			lastFlingAt[targetPlr] = now
+			curRoot.AssemblyAngularVelocity = Vector3.new(0, Config.Fly.SpinSpeed, Config.Fly.SpinSpeed * 0.5)
+			curRoot.AssemblyLinearVelocity = Vector3.new(fx, fy, fz)
+		end
 
 		local function noclip()
 			for _, part in ipairs(character:GetDescendants()) do
@@ -2439,9 +2482,37 @@ local function makeFlyFeature()
 			local currentChar, _, currentRoot = getParts(LocalPlayer)
 			if currentChar == character and currentRoot then
 				currentRoot.AssemblyLinearVelocity = Vector3.zero
-				currentRoot.AssemblyAngularVelocity = Vector3.zero
+				currentRoot.AssemblyAngularVelocity = Vector3.new(0, Config.Fly.SpinSpeed, 0)
 			end
 		end
+
+		local function bindTouch(char)
+			if not char or active.cancelled then
+				return
+			end
+			for _, part in ipairs(char:GetDescendants()) do
+				if part:IsA("BasePart") then
+					active:connect(part.Touched, function(hit)
+						if active.cancelled or not hit or not hit.Parent then
+							return
+						end
+						local hitModel = hit:FindFirstAncestorOfClass("Model")
+						if not hitModel or hitModel == char then
+							return
+						end
+						local targetPlr = Players:GetPlayerFromCharacter(hitModel)
+						if targetPlr and targetPlr ~= LocalPlayer then
+							applyFlingImpulse(targetPlr, os.clock())
+						end
+					end)
+				end
+			end
+		end
+
+		bindTouch(character)
+		active:connect(Players.PlayerRemoving, function(plr)
+			lastFlingAt[plr] = nil
+		end)
 
 		local function step(dt)
 			local currentCharacter, currentHumanoid, currentRoot = getParts(LocalPlayer)
@@ -2464,12 +2535,19 @@ local function makeFlyFeature()
 
 			anchorPos = anchorPos + Vector3.new(vx * dt, vy * dt, vz * dt)
 			currentRoot.AssemblyLinearVelocity = Vector3.zero
-			currentRoot.AssemblyAngularVelocity = Vector3.zero
+			currentRoot.AssemblyAngularVelocity = Vector3.new(0, Config.Fly.SpinSpeed, 0)
 			local flatLook = Vector3.new(look.X, 0, look.Z)
 			if flatLook.Magnitude > 1e-4 then
 				currentRoot.CFrame = CFrame.lookAt(anchorPos, anchorPos + flatLook.Unit)
 			else
 				currentRoot.CFrame = CFrame.new(anchorPos) * currentRoot.CFrame.Rotation
+			end
+
+			local now = os.clock()
+			for _, plr in ipairs(Players:GetPlayers()) do
+				if plr ~= LocalPlayer then
+					applyFlingImpulse(plr, now)
+				end
 			end
 		end
 
