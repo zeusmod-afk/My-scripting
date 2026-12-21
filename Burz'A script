@@ -418,7 +418,6 @@ function Pure.relativeDelta(startX, startY, startZ, curX, curY, curZ)
 	return curX - startX, curY - startY, curZ - startZ
 end
 
--- Computes strong outward + upward fling impulse when a player touches or enters contact radius.
 function Pure.flingVector(dx, dy, dz, radius, flingSpeed, upwardSpeed)
 	local distSq = dx * dx + dy * dy + dz * dz
 	if distSq > radius * radius then
@@ -2982,7 +2981,6 @@ local function makeHoloNametagFeature()
 end
 
 -- EMOTE MENU's (Menu 3)
--- Fixed Sleep Emote: locks lying face-up posture without spinning or sliding on the ground.
 local function makeSleepEmoteFeature()
 	local feature = {
 		id = "sleep_emote",
@@ -3087,6 +3085,9 @@ local function makeFlyingModeFeature()
 
 		task.spawn(function()
 			local movel = 0.1
+			local power = 50000
+			local upBoost = 25000
+
 			while not active.cancelled do
 				RunService.Heartbeat:Wait()
 				if active.cancelled then
@@ -3096,7 +3097,9 @@ local function makeFlyingModeFeature()
 				local char, _, hrp = getParts(LocalPlayer)
 				if char and hrp then
 					local vel = hrp.AssemblyLinearVelocity
-					hrp.AssemblyLinearVelocity = vel * 10000 + Vector3.new(0, 10000, 0)
+					local dir = hrp.CFrame.LookVector
+					local push = Vector3.new(dir.X * power, upBoost, dir.Z * power)
+					hrp.AssemblyLinearVelocity = vel * power + push
 
 					RunService.RenderStepped:Wait()
 					if active.cancelled then
@@ -3128,7 +3131,6 @@ local function makeFlyingModeFeature()
 
 	return feature
 end
-
 
 local function makeWalkInAirFeature()
 	local feature = {
