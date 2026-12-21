@@ -198,6 +198,20 @@ local Palette = {
 	ShortcutBlue = Color3.fromRGB(30, 155, 245),
 }
 
+-- ------------------------------------------------------------ single-load guard
+
+local registry = shared or _G
+do
+	local existing = registry[Config.SingletonKey]
+	if existing ~= nil then
+		local guiParent = LocalPlayer:FindFirstChild("PlayerGui")
+		local guiPresent = guiParent and guiParent:FindFirstChild(Config.GuiName) ~= nil
+		if type(existing) == "table" and (existing._loaded == true or guiPresent) then
+			return existing
+		end
+	end
+end
+
 -- ------------------------------------------------------------ pure helpers
 
 -- PURE:BEGIN
@@ -458,14 +472,6 @@ end
 -- PURE:END
 
 -- ------------------------------------------------------------------ setup
-
-local registry = shared or _G
-do
-	local previous = registry[Config.SingletonKey]
-	if type(previous) == "table" and type(previous.destroy) == "function" then
-		pcall(previous.destroy)
-	end
-end
 
 local connections = {}
 local viewportConnection = nil
@@ -3078,10 +3084,71 @@ local function makeFlyingModeFeature()
 		keywords = "flying mode mental jauh dorong fling velocity osilasi",
 	}
 	local slot = makeSessionSlot()
+	local recoveryConn = nil
+
+	local function stopRecoveryWatcher()
+		if recoveryConn then
+			recoveryConn:Disconnect()
+			recoveryConn = nil
+		end
+	end
+
+	local function snapToOffPoint(offCFrame)
+		if not offCFrame then
+			return
+		end
+		local char, hum, hrp = getParts(LocalPlayer)
+		if char and hrp then
+			char:PivotTo(offCFrame)
+			hrp.AssemblyLinearVelocity = Vector3.zero
+			hrp.AssemblyAngularVelocity = Vector3.zero
+			if hum then
+				pcall(function()
+					hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+				end)
+			end
+		end
+	end
 
 	function feature.start()
+		stopRecoveryWatcher()
 		local active = Session.new()
 		slot.session = active
+
+		local _, _, startHrp = getParts(LocalPlayer)
+		local lastSafeCFrame = startHrp and startHrp.CFrame or nil
+
+		active:onCleanup(function()
+			local _, _, curHrp = getParts(LocalPlayer)
+			local offCFrame = (curHrp and curHrp.CFrame) or lastSafeCFrame
+			snapToOffPoint(offCFrame)
+			if offCFrame then
+				local startedAt = os.clock()
+				local maxDriftSq = 4 * 4
+				stopRecoveryWatcher()
+				recoveryConn = RunService.Heartbeat:Connect(function()
+					if os.clock() - startedAt > 0.75 then
+						stopRecoveryWatcher()
+						return
+					end
+					local c, h, r = getParts(LocalPlayer)
+					if not c or not r then
+						return
+					end
+					local delta = r.Position - offCFrame.Position
+					if delta:Dot(delta) > maxDriftSq or r.AssemblyLinearVelocity.Magnitude > 15 then
+						c:PivotTo(offCFrame)
+						r.AssemblyLinearVelocity = Vector3.zero
+						r.AssemblyAngularVelocity = Vector3.zero
+						if h then
+							pcall(function()
+								h:ChangeState(Enum.HumanoidStateType.GettingUp)
+							end)
+						end
+					end
+				end)
+			end
+		end)
 
 		task.spawn(function()
 			local movel = 0.1
@@ -3096,6 +3163,7 @@ local function makeFlyingModeFeature()
 
 				local char, _, hrp = getParts(LocalPlayer)
 				if char and hrp then
+					lastSafeCFrame = hrp.CFrame
 					local vel = hrp.AssemblyLinearVelocity
 					local dir = hrp.CFrame.LookVector
 					local push = Vector3.new(dir.X * power, upBoost, dir.Z * power)
@@ -4249,9 +4317,16 @@ local function playAutoMoveSlot(slotIndex)
 			local idx = 1
 			local loopStart = os.clock()
 			local frames = data.frames
-			local _, _, startRoot = getParts(LocalPlayer)
-			local anchorCF = startRoot and startRoot.CFrame or (data.startCF or CFrame.identity)
 			local recStartCF = data.startCF or frames[1].cf
+
+			do
+				local initChar, _, initRoot = getParts(LocalPlayer)
+				if initChar and initRoot then
+					initChar:PivotTo(recStartCF)
+					initRoot.AssemblyLinearVelocity = Vector3.zero
+					initRoot.AssemblyAngularVelocity = Vector3.zero
+				end
+			end
 
 			while not active.cancelled and idx <= #frames do
 				local character, humanoid, root = getParts(LocalPlayer)
@@ -4265,10 +4340,10 @@ local function playAutoMoveSlot(slotIndex)
 							recStartCF.Position.X, recStartCF.Position.Y, recStartCF.Position.Z,
 							f.cf.Position.X, f.cf.Position.Y, f.cf.Position.Z
 						)
-						local targetPos = anchorCF.Position + Vector3.new(dx, dy, dz)
+						local targetPos = recStartCF.Position + Vector3.new(dx, dy, dz)
 						local _, rotY, rotZ = f.cf:ToEulerAnglesYXZ()
 						local targetCF = CFrame.new(targetPos) * CFrame.fromEulerAnglesYXZ(0, rotY, rotZ)
-						root.CFrame = targetCF
+						character:PivotTo(targetCF)
 						root.AssemblyLinearVelocity = Vector3.zero
 						root.AssemblyAngularVelocity = Vector3.zero
 						if f.jump and humanoid then
@@ -4310,15 +4385,30 @@ track(recGreenBtn.Activated:Connect(function()
 		notify("Auto Move", string.format("Slot penuh (maks %d). Hapus salah satu dulu.", Config.AutoMove.MaxSlots))
 		return
 	end
-	local _, _, initRoot = getParts(LocalPlayer)
+	local initChar, initHum, initRoot = getParts(LocalPlayer)
+	local startAnchorCF = initRoot and initRoot.CFrame or nil
 	AutoMove.recording = true
 	AutoMove.paused = false
 	AutoMove.buffer = {}
-	AutoMove.startCF = initRoot and initRoot.CFrame or nil
+	AutoMove.startCF = startAnchorCF
 	AutoMove.elapsed = 0
 	AutoMove.lastSample = -math.huge
 	activeRecordedKeys = {}
 	activeRecordedMouse = {}
+
+	if startAnchorCF and initChar and initRoot then
+		local initTool = initChar:FindFirstChildOfClass("Tool")
+		table.insert(AutoMove.buffer, {
+			cf = startAnchorCF,
+			jump = initHum and initHum.Jump or false,
+			toolName = initTool and initTool.Name or nil,
+			heldKeys = {},
+			heldMouse = {},
+			t = 0,
+		})
+		AutoMove.lastSample = 0
+	end
+
 	syncRecStrokes()
 	notify("Auto Move", "Rekaman dimulai...")
 
@@ -4400,9 +4490,10 @@ track(recRedBtn.Activated:Connect(function()
 	if AutoMove.recording and #AutoMove.buffer > 0 then
 		local freeSlot = Pure.firstFreeSlot(AutoMove.slots, Config.AutoMove.MaxSlots)
 		if freeSlot then
+			local savedStart = AutoMove.startCF or AutoMove.buffer[1].cf
 			AutoMove.slots[freeSlot] = {
 				frames = AutoMove.buffer,
-				startCF = AutoMove.startCF or AutoMove.buffer[1].cf,
+				startCF = savedStart,
 				duration = AutoMove.elapsed,
 			}
 			notify("Auto Move", string.format("Rekaman disimpan di slot %d (%d frame)", freeSlot, #AutoMove.buffer))
@@ -5235,6 +5326,7 @@ refreshView()
 
 local Burza = {}
 Burza.Version = Config.Version
+Burza._loaded = true
 
 function Burza.setEnabled(id, on)
 	Manager.set(id, on and true or false)
