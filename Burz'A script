@@ -3226,19 +3226,36 @@ local function makeWalkInAirFeature()
 			Size = Config.WalkInAir.FloorSize,
 		}, workspace)
 
+		local _, _, initRoot = getParts(LocalPlayer)
+		local floorY = initRoot and (initRoot.Position.Y + Config.WalkInAir.OffsetY) or nil
+
 		active:connect(RunService.Heartbeat, function()
-			local char, _, root = getParts(LocalPlayer)
+			local char, hum, root = getParts(LocalPlayer)
 			if not char or not root then
 				floorPart.CanCollide = false
 				return
 			end
+
+			local desiredFloorY = root.Position.Y + Config.WalkInAir.OffsetY
+			if not floorY then
+				floorY = desiredFloorY
+			else
+				local isJumping = hum and (hum:GetState() == Enum.HumanoidStateType.Jumping or root.AssemblyLinearVelocity.Y > 2)
+				if isJumping and desiredFloorY > floorY then
+					floorY = desiredFloorY
+				elseif not isJumping and desiredFloorY < floorY then
+					floorY = desiredFloorY
+				end
+			end
+
 			floorPart.CanCollide = true
-			local pos = root.Position + Vector3.new(0, Config.WalkInAir.OffsetY, 0)
-			floorPart.CFrame = CFrame.new(pos)
+			floorPart.CFrame = CFrame.new(root.Position.X, floorY, root.Position.Z)
 		end)
 
 		active:onCleanup(function()
-			floorPart:Destroy()
+			pcall(function()
+				floorPart:Destroy()
+			end)
 		end)
 	end
 
