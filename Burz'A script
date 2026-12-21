@@ -3071,106 +3071,52 @@ local function makeSleepEmoteFeature()
 	return feature
 end
 
--- Upgraded Flying Mode: applies direct linear + angular impulse on touch or proximity without overwriting every frame.
 local function makeFlyingModeFeature()
 	local feature = {
 		id = "flying_mode",
 		category = "bolt",
 		group = "flying_mode",
 		name = "flying mode",
-		keywords = "flying mode mental jauh dorong fling sentuh kontak",
+		keywords = "flying mode mental jauh dorong fling velocity osilasi",
 	}
 	local slot = makeSessionSlot()
 
 	function feature.start()
 		local active = Session.new()
 		slot.session = active
-		local lastHit = {}
 
-		local function launchPlayer(plr, originPos, now, forceRadius)
-			if not plr or plr == LocalPlayer or active.cancelled then
-				return
-			end
-			local last = lastHit[plr] or 0
-			if now - last < Config.FlyingMode.Cooldown then
-				return
-			end
-			local tChar, _, tRoot = getParts(plr)
-			if not tChar or not tRoot then
-				return
-			end
-			local myChar, myHum, myRoot = getParts(LocalPlayer)
-			if not myChar or not myHum or not myRoot then
-				return
-			end
-			local d = tRoot.Position - originPos
-			local effRadius = forceRadius or Config.FlyingMode.TouchRadius
-			local fx, fy, fz = Pure.flingVector(
-				d.X, d.Y, d.Z,
-				effRadius,
-				Config.FlyingMode.FlingSpeed,
-				Config.FlyingMode.UpwardSpeed
-			)
-			if not fx then
-				return
-			end
-			lastHit[plr] = now
-			pcall(function()
-				myHum:ChangeState(Enum.HumanoidStateType.FallingDown)
-				local spin = Config.FlyingMode.SpinSpeed
-				myRoot:ApplyAngularImpulse(Vector3.new(spin * 0.4, spin, spin * 0.6))
-				myRoot:ApplyImpulse(Vector3.new(fx, fy, fz))
-			end)
-		end
-
-		local function bindCharacterTouch(char)
-			if not char or active.cancelled then
-				return
-			end
-			for _, part in ipairs(char:GetDescendants()) do
-				if part:IsA("BasePart") then
-					active:connect(part.Touched, function(hit)
-						if active.cancelled or not hit or not hit.Parent then
-							return
-						end
-						local hitModel = hit:FindFirstAncestorOfClass("Model")
-						if not hitModel or hitModel == char then
-							return
-						end
-						local targetPlr = Players:GetPlayerFromCharacter(hitModel)
-						if targetPlr and targetPlr ~= LocalPlayer then
-							local _, _, myRoot = getParts(LocalPlayer)
-							if myRoot then
-								launchPlayer(targetPlr, myRoot.Position, os.clock(), Config.FlyingMode.TouchRadius + 2)
-							end
-						end
-					end)
+		task.spawn(function()
+			local movel = 0.1
+			while not active.cancelled do
+				RunService.Heartbeat:Wait()
+				if active.cancelled then
+					break
 				end
-			end
-		end
 
-		bindCharacterTouch(LocalPlayer.Character)
-		active:connect(LocalPlayer.CharacterAdded, function(newChar)
-			task.wait(0.1)
-			if not active.cancelled then
-				bindCharacterTouch(newChar)
-			end
-		end)
+				local char, _, hrp = getParts(LocalPlayer)
+				if char and hrp then
+					local vel = hrp.AssemblyLinearVelocity
+					hrp.AssemblyLinearVelocity = vel * 10000 + Vector3.new(0, 10000, 0)
 
-		active:connect(Players.PlayerRemoving, function(plr)
-			lastHit[plr] = nil
-		end)
+					RunService.RenderStepped:Wait()
+					if active.cancelled then
+						break
+					end
+					_, _, hrp = getParts(LocalPlayer)
+					if hrp then
+						hrp.AssemblyLinearVelocity = vel
+					end
 
-		active:connect(RunService.Heartbeat, function()
-			local myChar, _, myRoot = getParts(LocalPlayer)
-			if not myChar or not myRoot then
-				return
-			end
-			local myPos = myRoot.Position
-			local now = os.clock()
-			for _, plr in ipairs(Players:GetPlayers()) do
-				if plr ~= LocalPlayer then
-					launchPlayer(plr, myPos, now)
+					RunService.Stepped:Wait()
+					if active.cancelled then
+						break
+					end
+					_, _, hrp = getParts(LocalPlayer)
+					if hrp then
+						hrp.AssemblyLinearVelocity = vel + Vector3.new(0, movel, 0)
+					end
+
+					movel = -movel
 				end
 			end
 		end)
@@ -3182,6 +3128,7 @@ local function makeFlyingModeFeature()
 
 	return feature
 end
+
 
 local function makeWalkInAirFeature()
 	local feature = {
