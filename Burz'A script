@@ -2,9 +2,9 @@
 BURZ'A hub - shell, menu 1 (ghost tab: sprint / teleport to player), menu 2 (pin tab: pins,
 sprint / teleport to pin), menu 3 (bolt tab: speed, fly, inf jump, fps booster, x-ray,
 ESP MENU's: holo char, Athena char, holo nametag; EMOTE MENU's: sleep emote, flying mode,
-walk in air), menu 4 (CUSTOM SPEED* tab: custom speed player/pin, speed switch item, high jump,
-Fly V2, auto switch item + floating item picker up to 6 items with GO / edit / STOP controls,
-plus: buat tombol pintasan pin di layar, auto move recorder maks 3*, hapus pin).
+walk in air, invisible char), menu 4 (CUSTOM SPEED* tab: custom speed player/pin, speed switch item,
+high jump, Fly V2, auto switch item + floating item picker up to 6 items with GO / edit / STOP
+controls, plus: buat tombol pintasan pin di layar, auto move recorder maks 3*, hapus pin).
 Client-side Luau in one file; builds a ScreenGui under PlayerGui.
 No game offsets are used. Tunables live in Config; asset ids stay nil until provided.
 Handle (also kept in shared["__BurzaHub"]): setEnabled(id, on), setCustomSpeed(n),
@@ -156,6 +156,12 @@ local Config = {
 		FloorSize = Vector3.new(7, 0.5, 7),
 		OffsetY = -3.15,
 		Transparency = 0.72,
+	},
+	InvisibleChar = {
+		HiddenModifier = 1,
+		HideAccessories = true,
+		HideGuis = true,
+		HideEffects = true,
 	},
 
 	Anim = { Fast = 0.14, Press = 0.08, Slide = 0.22, PressScale = 0.92 },
@@ -422,6 +428,34 @@ function Pure.flyAnimationOffset(elapsed, forward, speed, amp, freq, maxPitch)
 	local bobY = math.sin(elapsed * freq) * amp * speedFactor
 	local pitch = -math.clamp(forward, -1, 1) * maxPitch
 	return bobY, pitch
+end
+
+function Pure.computeHiddenTransparency(currentTrans, hiddenMod)
+	if not Pure.isFinite(currentTrans) then
+		currentTrans = 0
+	end
+	if not Pure.isFinite(hiddenMod) then
+		hiddenMod = 1
+	end
+	return math.clamp(math.max(currentTrans, hiddenMod), 0, 1)
+end
+
+function Pure.shouldHideCharacterDescendant(className, instanceName, hideAccessories, isAccessoryDescendant)
+	if type(className) ~= "string" then
+		return false
+	end
+	if instanceName == "HumanoidRootPart" then
+		return false
+	end
+	if isAccessoryDescendant and not hideAccessories then
+		return false
+	end
+	if className == "BasePart" or className == "Part" or className == "MeshPart"
+		or className == "UnionOperation" or className == "CornerWedgePart"
+		or className == "WedgePart" or className == "TrussPart" then
+		return true
+	end
+	return false
 end
 
 function Pure.relativeDelta(startX, startY, startZ, curX, curY, curZ)
@@ -3266,6 +3300,125 @@ local function makeWalkInAirFeature()
 	return feature
 end
 
+local function makeInvisibleCharFeature()
+	local feature = {
+		id = "invisible_char",
+		category = "bolt",
+		group = "invisible_char",
+		name = "invisible char",
+		keywords = "invisible char invis hilang tidak terlihat hide avatar character karakter",
+	}
+	local slot = makeSessionSlot()
+
+	local function isDescendantOfAccessory(instance)
+		local cur = instance.Parent
+		while cur do
+			if cur:IsA("Accessory") or cur:IsA("Accoutrement") then
+				return true
+			end
+			cur = cur.Parent
+		end
+		return false
+	end
+
+	function feature.start()
+		local active = Session.new()
+		slot.session = active
+
+		local savedPartMods = {}
+		local savedDecalTrans = {}
+		local savedEnabled = {}
+
+		local function recordAndSet(instance, prop, newVal, store)
+			if store[instance] == nil then
+				local ok, oldVal = pcall(function()
+					return instance[prop]
+				end)
+				if ok then
+					store[instance] = oldVal
+				end
+			end
+			pcall(function()
+				instance[prop] = newVal
+			end)
+		end
+
+		local function applyToCharacter(character)
+			if not character or active.cancelled then
+				return
+			end
+			local cfg = Config.InvisibleChar
+			for _, desc in ipairs(character:GetDescendants()) do
+				local cls = desc.ClassName
+				local isAcc = isDescendantOfAccessory(desc)
+				if desc:IsA("BasePart") then
+					if Pure.shouldHideCharacterDescendant(cls, desc.Name, cfg.HideAccessories, isAcc) then
+						local modVal = Pure.computeHiddenTransparency(desc.LocalTransparencyModifier, cfg.HiddenModifier)
+						recordAndSet(desc, "LocalTransparencyModifier", modVal, savedPartMods)
+					end
+				elseif desc:IsA("Decal") or desc:IsA("Texture") then
+					if not isAcc or cfg.HideAccessories then
+						recordAndSet(desc, "Transparency", 1, savedDecalTrans)
+					end
+				elseif cfg.HideGuis and (desc:IsA("BillboardGui") or desc:IsA("SurfaceGui")) then
+					recordAndSet(desc, "Enabled", false, savedEnabled)
+				elseif cfg.HideEffects and (desc:IsA("ParticleEmitter") or desc:IsA("Trail") or desc:IsA("Beam") or desc:IsA("Fire") or desc:IsA("Smoke") or desc:IsA("Sparkles")) then
+					recordAndSet(desc, "Enabled", false, savedEnabled)
+				end
+			end
+		end
+
+		local initialChar = LocalPlayer.Character
+		if initialChar then
+			applyToCharacter(initialChar)
+		end
+
+		active:connect(LocalPlayer.CharacterAdded, function(newChar)
+			task.wait(0.1)
+			if not active.cancelled then
+				applyToCharacter(newChar)
+			end
+		end)
+
+		active:connect(RunService.Heartbeat, function()
+			local curChar = LocalPlayer.Character
+			if curChar and curChar.Parent then
+				applyToCharacter(curChar)
+			end
+		end)
+
+		active:onCleanup(function()
+			for inst, oldMod in pairs(savedPartMods) do
+				if inst and inst.Parent then
+					pcall(function()
+						inst.LocalTransparencyModifier = oldMod
+					end)
+				end
+			end
+			for inst, oldTrans in pairs(savedDecalTrans) do
+				if inst and inst.Parent then
+					pcall(function()
+						inst.Transparency = oldTrans
+					end)
+				end
+			end
+			for inst, oldEnabled in pairs(savedEnabled) do
+				if inst and inst.Parent then
+					pcall(function()
+						inst.Enabled = oldEnabled
+					end)
+				end
+			end
+		end)
+	end
+
+	function feature.stop()
+		slot.stop()
+	end
+
+	return feature
+end
+
 -- ---------------------------------------------------------- menu 4 (CUSTOM SPEED*)
 
 local flyV2Speed = nil
@@ -4626,6 +4779,7 @@ Manager.register(makeHoloNametagFeature())
 Manager.register(makeSleepEmoteFeature())
 Manager.register(makeFlyingModeFeature())
 Manager.register(makeWalkInAirFeature())
+Manager.register(makeInvisibleCharFeature())
 
 Manager.register(makeSetSpeedToPlayerFeature())
 Manager.register(makeSetSpeedToPinFeature())
