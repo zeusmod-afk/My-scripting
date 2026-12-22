@@ -3327,10 +3327,8 @@ local function makeInvisibleCharFeature()
 
 		local savedPartMods = {}
 		local savedPartTrans = {}
-		local savedPartCFrames = {}
 		local savedDecalTrans = {}
 		local savedEnabled = {}
-		local hideOffset = CFrame.new(0, 1e5, 0)
 
 		local function recordAndSet(instance, prop, newVal, store)
 			if store[instance] == nil then
@@ -3361,18 +3359,6 @@ local function makeInvisibleCharFeature()
 
 						local transVal = Pure.computeHiddenTransparency(desc.Transparency, cfg.HiddenModifier)
 						recordAndSet(desc, "Transparency", transVal, savedPartTrans)
-
-						if savedPartCFrames[desc] == nil then
-							local okCf, oldCf = pcall(function()
-								return desc.CFrame
-							end)
-							if okCf then
-								savedPartCFrames[desc] = oldCf
-								pcall(function()
-									desc.CFrame = oldCf * hideOffset
-								end)
-							end
-						end
 					end
 				elseif desc:IsA("Decal") or desc:IsA("Texture") then
 					if not isAcc or cfg.HideAccessories then
@@ -3406,13 +3392,6 @@ local function makeInvisibleCharFeature()
 		end)
 
 		active:onCleanup(function()
-			for inst, oldCf in pairs(savedPartCFrames) do
-				if inst and inst.Parent then
-					pcall(function()
-						inst.CFrame = oldCf
-					end)
-				end
-			end
 			for inst, oldMod in pairs(savedPartMods) do
 				if inst and inst.Parent then
 					pcall(function()
