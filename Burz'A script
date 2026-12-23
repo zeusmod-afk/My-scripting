@@ -34,7 +34,7 @@ end
 -- ------------------------------------------------------------------ config
 
 local Config = {
-	Version = "0.6.0",
+	Version = "0.6.1",
 	GuiName = "BurzaHub",
 	SingletonKey = "__BurzaHub",
 	DragThreshold = 6,
@@ -532,27 +532,127 @@ function Pure.evalCalcExpr(expr)
 	if type(expr) ~= "string" then
 		return nil, "Input kosong"
 	end
-	local clean = string.gsub(expr, "%s+", "")
-	clean = string.gsub(clean, "×", "*")
-	clean = string.gsub(clean, "÷", "/")
-	if clean == "" then
+	local s = string.gsub(expr, "%s+", "")
+	s = string.gsub(s, "×", "*")
+	s = string.gsub(s, "÷", "/")
+	if s == "" then
 		return nil, "Input kosong"
 	end
-	if string.match(clean, "[^%d%+%-%*/%.%(%)]") then
+	if string.match(s, "[^%d%+%-%*/%.%(%)]") then
 		return nil, "Karakter tidak valid"
 	end
-	local fn, err = loadstring("return " .. clean)
-	if not fn then
+
+	local pos = 1
+	local len = #s
+	local parseExpr, parseTerm, parseFactor
+
+	local function peek()
+		if pos <= len then
+			return string.sub(s, pos, pos)
+		end
+		return nil
+	end
+
+	parseFactor = function()
+		local ch = peek()
+		if ch == "+" then
+			pos = pos + 1
+			return parseFactor()
+		elseif ch == "-" then
+			pos = pos + 1
+			local v = parseFactor()
+			return v and -v or nil
+		elseif ch == "(" then
+			pos = pos + 1
+			local val = parseExpr()
+			if not val or peek() ~= ")" then
+				return nil
+			end
+			pos = pos + 1
+			return val
+		end
+
+		local startPos = pos
+		local hasDot = false
+		while pos <= len do
+			local c = string.sub(s, pos, pos)
+			if string.match(c, "%d") then
+				pos = pos + 1
+			elseif c == "." and not hasDot then
+				hasDot = true
+				pos = pos + 1
+			else
+				break
+			end
+		end
+		if pos == startPos then
+			return nil
+		end
+		local num = tonumber(string.sub(s, startPos, pos - 1))
+		if not Pure.isFinite(num) then
+			return nil
+		end
+		return num
+	end
+
+	parseTerm = function()
+		local left = parseFactor()
+		if not left then
+			return nil
+		end
+		while true do
+			local op = peek()
+			if op == "*" or op == "/" then
+				pos = pos + 1
+				local right = parseFactor()
+				if not right then
+					return nil
+				end
+				if op == "*" then
+					left = left * right
+				else
+					if right == 0 then
+						return nil
+					end
+					left = left / right
+				end
+			else
+				break
+			end
+		end
+		return left
+	end
+
+	parseExpr = function()
+		local left = parseTerm()
+		if not left then
+			return nil
+		end
+		while true do
+			local op = peek()
+			if op == "+" or op == "-" then
+				pos = pos + 1
+				local right = parseTerm()
+				if not right then
+					return nil
+				end
+				if op == "+" then
+					left = left + right
+				else
+					left = left - right
+				end
+			else
+				break
+			end
+		end
+		return left
+	end
+
+	local result = parseExpr()
+	if not result or pos <= len or not Pure.isFinite(result) then
 		return nil, "Ekspresi salah"
 	end
-	pcall(function()
-		setfenv(fn, {})
-	end)
-	local ok, val = pcall(fn)
-	if not ok or not Pure.isFinite(val) then
-		return nil, "Hasil tidak valid"
-	end
-	return val, nil
+	return result, nil
 end
 -- PURE:END
 
