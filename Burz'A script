@@ -28,7 +28,14 @@ end)
 
 local LocalPlayer = Players.LocalPlayer
 if not LocalPlayer then
-	error("[Burza] this script must run on the client", 0)
+	local okWait, plr = pcall(function()
+		return Players.LocalPlayer or Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+	end)
+	LocalPlayer = okWait and (Players.LocalPlayer or plr) or nil
+end
+if not LocalPlayer then
+	warn("[Burza] LocalPlayer tidak ditemukan pada konteks saat ini")
+	return nil
 end
 
 -- ------------------------------------------------------------------ config
@@ -220,7 +227,7 @@ local Palette = {
 
 -- ------------------------------------------------------------ single-load guard
 
-local registry = shared or _G
+local registry = (type(shared) == "table" and shared) or (type(_G) == "table" and _G) or {}
 do
 	local existing = registry[Config.SingletonKey]
 	if existing ~= nil then
@@ -254,6 +261,9 @@ function Pure.clampSpeed(value, minValue, maxValue)
 end
 
 function Pure.trim(text)
+	if type(text) ~= "string" then
+		return ""
+	end
 	local result = string.gsub(text, "^%s+", "")
 	result = string.gsub(result, "%s+$", "")
 	return result
@@ -264,7 +274,7 @@ function Pure.matches(query, haystack)
 	if needle == "" then
 		return true
 	end
-	local text = string.lower(haystack)
+	local text = string.lower(tostring(haystack or ""))
 	for token in string.gmatch(needle, "%S+") do
 		if not string.find(text, token, 1, true) then
 			return false
@@ -662,17 +672,23 @@ local connections = {}
 local viewportConnection = nil
 
 local function track(connection)
-	table.insert(connections, connection)
+	if connection and type(connection.Disconnect) == "function" then
+		table.insert(connections, connection)
+	end
 	return connection
 end
 
 local function new(className, props, parent)
 	local instance = Instance.new(className)
-	for key, value in pairs(props) do
-		instance[key] = value
+	for key, value in pairs(props or {}) do
+		pcall(function()
+			instance[key] = value
+		end)
 	end
 	if parent then
-		instance.Parent = parent
+		pcall(function()
+			instance.Parent = parent
+		end)
 	end
 	return instance
 end
@@ -688,9 +704,17 @@ local function hasAsset(id)
 end
 
 local function tween(instance, seconds, goals, style, onDone)
+	if not instance then
+		return nil
+	end
 	local info = TweenInfo.new(seconds, style or Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-	local playing = TweenService:Create(instance, info, goals)
-	if onDone then
+	local ok, playing = pcall(function()
+		return TweenService:Create(instance, info, goals)
+	end)
+	if not ok or not playing then
+		return nil
+	end
+	if type(onDone) == "function" then
 		playing.Completed:Connect(onDone)
 	end
 	playing:Play()
@@ -698,6 +722,9 @@ local function tween(instance, seconds, goals, style, onDone)
 end
 
 local function attachPress(button)
+	if not button then
+		return
+	end
 	local pressScale = new("UIScale", { Name = "Press", Scale = 1 }, button)
 	local function release()
 		tween(pressScale, Config.Anim.Press, { Scale = 1 })
@@ -774,7 +801,9 @@ local function attachDrag(handle, target, getWidth)
 			ended = input.Changed:Connect(function()
 				if input.UserInputState == Enum.UserInputState.End then
 					dragging = false
-					ended:Disconnect()
+					if ended then
+						ended:Disconnect()
+					end
 				end
 			end)
 		end
@@ -799,7 +828,8 @@ local function attachDrag(handle, target, getWidth)
 			return
 		end
 		local vp = viewportSize()
-		local x, y = Pure.clampPosition(startX + delta.X, startY + delta.Y, getWidth(),
+		local w = type(getWidth) == "function" and getWidth() or Config.Window.Width
+		local x, y = Pure.clampPosition(startX + delta.X, startY + delta.Y, w,
 			vp.X, vp.Y, Config.Window.KeepVisible)
 		target.Position = UDim2.fromOffset(x, y)
 	end))
@@ -1270,7 +1300,7 @@ end
 
 function Picker.choose(player)
 	local onPick = Picker.onPick
-	if not onPick then
+	if type(onPick) ~= "function" then
 		return
 	end
 	if player.Parent ~= Players then
@@ -1284,7 +1314,7 @@ end
 function Picker.cancel()
 	local onCancel = Picker.onCancel
 	Picker.close()
-	if onCancel then
+	if type(onCancel) == "function" then
 		onCancel()
 	end
 end
@@ -1316,13 +1346,13 @@ local ItemState = {
 }
 
 local function notifySelectionChanged()
-	if ItemState.onSelectionChanged then
+	if type(ItemState.onSelectionChanged) == "function" then
 		ItemState.onSelectionChanged(ItemState.selectedOrder)
 	end
 end
 
 local function notifyStateChanged()
-	if ItemState.onStateChanged then
+	if type(ItemState.onStateChanged) == "function" then
 		ItemState.onStateChanged(ItemState.running, ItemState.paused)
 	end
 end
@@ -1553,7 +1583,9 @@ function Session:connect(signal, handler)
 end
 
 function Session:onCleanup(fn)
-	table.insert(self.cleanups, fn)
+	if type(fn) == "function" then
+		table.insert(self.cleanups, fn)
+	end
 end
 
 function Session:cancel()
@@ -1562,7 +1594,9 @@ function Session:cancel()
 	end
 	self.cancelled = true
 	for _, connection in ipairs(self.connections) do
-		connection:Disconnect()
+		pcall(function()
+			connection:Disconnect()
+		end)
 	end
 	self.connections = {}
 	for i = #self.cleanups, 1, -1 do
@@ -1594,27 +1628,31 @@ function Manager.set(id, on)
 				Manager.set(other.id, false)
 			end
 		end
-		if feature.ui then
+		if feature.ui and type(feature.ui.setOn) == "function" then
 			feature.ui.setOn(true)
 		end
 		local ok, err = pcall(feature.start)
 		if not ok then
-			warn("[Burza] " .. feature.name .. " failed to start: " .. tostring(err))
-			notify("Burza", feature.name .. " failed to start")
+			warn("[Burza] " .. tostring(feature.name) .. " failed to start: " .. tostring(err))
+			notify("Burza", tostring(feature.name) .. " failed to start")
 			feature.enabled = false
-			if feature.ui then
+			if feature.ui and type(feature.ui.setOn) == "function" then
 				feature.ui.setOn(false)
 			end
-			pcall(feature.stop)
+			if type(feature.stop) == "function" then
+				pcall(feature.stop)
+			end
 		end
 	else
 		feature.enabled = false
-		if feature.ui then
+		if feature.ui and type(feature.ui.setOn) == "function" then
 			feature.ui.setOn(false)
 		end
-		local ok, err = pcall(feature.stop)
-		if not ok then
-			warn("[Burza] " .. feature.name .. " failed to stop cleanly: " .. tostring(err))
+		if type(feature.stop) == "function" then
+			local ok, err = pcall(feature.stop)
+			if not ok then
+				warn("[Burza] " .. tostring(feature.name) .. " failed to stop cleanly: " .. tostring(err))
+			end
 		end
 	end
 end
@@ -1635,6 +1673,9 @@ local customHighJump = Config.Jump.Default
 local switchInterval = Config.Switch.DefaultInterval
 
 local function getParts(player)
+	if not player then
+		return nil
+	end
 	local character = player.Character
 	if not character or not character.Parent then
 		return nil
@@ -1684,7 +1725,7 @@ local function enforceSpeed()
 		SpeedControl.applied = nil
 	end
 	local claim = topClaim()
-	if not claim then
+	if not claim or type(claim.value) ~= "function" then
 		return
 	end
 	local wanted = claim.value()
@@ -1863,7 +1904,7 @@ function PinStore.refreshUi()
 		tween(pinStrokes[index], Config.Anim.Fast, { Transparency = (armed and filled) and 0 or 1 })
 	end
 	updateHint()
-	if PinStore.onChange then
+	if type(PinStore.onChange) == "function" then
 		PinStore.onChange()
 	end
 end
@@ -1928,7 +1969,7 @@ end
 
 function PinStore.tap(index)
 	local armed = PinStore.armed
-	if not armed then
+	if not armed or type(armed.go) ~= "function" then
 		notify("Pins", "Turn on a travel mode first")
 		return
 	end
@@ -1946,7 +1987,7 @@ function PinStore.clear()
 		PinStore.folder = nil
 	end
 	PinStore.slots = {}
-	if PinStore.onChange then
+	if type(PinStore.onChange) == "function" then
 		PinStore.onChange()
 	end
 end
@@ -2605,13 +2646,13 @@ end
 
 local function readMoveInput(humanoid, cameraCFrame)
 	local controls = getControls()
-	if controls then
+	if controls and type(controls.GetMoveVector) == "function" then
 		local ok, vector = pcall(controls.GetMoveVector, controls)
 		if ok and vector then
 			return vector.X, -vector.Z
 		end
 	end
-	local direction = humanoid.MoveDirection
+	local direction = (humanoid and humanoid.MoveDirection) or Vector3.zero
 	local look = cameraCFrame.LookVector
 	return Pure.moveInput(direction.X, direction.Z, look.X, look.Z)
 end
@@ -2699,12 +2740,12 @@ local function makeFlyFeature()
 			end
 		end)
 		active:onCleanup(function()
-			humanoid.PlatformStand = false
 			pcall(function()
+				humanoid.PlatformStand = false
 				humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
 			end)
 			for part, value in pairs(collide) do
-				if part.Parent then
+				if part and part.Parent then
 					part.CanCollide = value
 				end
 			end
@@ -2791,20 +2832,29 @@ local function makeSweepFeature(def)
 		local log = {}
 
 		local function set(instance, property, value)
-			local old = instance[property]
-			if old ~= value then
-				log[#log + 1] = { instance, property, old }
-				instance[property] = value
+			if not instance then
+				return
+			end
+			local okGet, old = pcall(function()
+				return instance[property]
+			end)
+			if okGet and old ~= value then
+				local okSet = pcall(function()
+					instance[property] = value
+				end)
+				if okSet then
+					log[#log + 1] = { instance, property, old }
+				end
 			end
 		end
 		local function apply(instance)
-			if active.cancelled then
+			if active.cancelled or type(def.apply) ~= "function" then
 				return
 			end
 			pcall(def.apply, instance, set)
 		end
 
-		if def.globals then
+		if type(def.globals) == "function" then
 			pcall(def.globals, set)
 		end
 		for _, root in ipairs(def.roots()) do
@@ -2888,7 +2938,12 @@ local function makeFpsBoosterFeature()
 		end,
 		apply = reduceGraphics,
 		globals = function(set)
-			set(settings().Rendering, "QualityLevel", Enum.QualityLevel.Level01)
+			pcall(function()
+				local gs = settings()
+				if gs and gs.Rendering then
+					set(gs.Rendering, "QualityLevel", Enum.QualityLevel.Level01)
+				end
+			end)
 			set(Lighting, "GlobalShadows", false)
 			local terrain = workspace:FindFirstChildOfClass("Terrain")
 			if terrain then
@@ -3798,7 +3853,7 @@ local function makeFlyV2Feature()
 		if clamped then
 			notify("Fly V2", "Speed dibatasi ke " .. Pure.formatNumber(value))
 		end
-		if flyV2AutoTrigger then
+		if type(flyV2AutoTrigger) == "function" then
 			flyV2AutoTrigger()
 		end
 		return Pure.formatNumber(value)
@@ -3926,8 +3981,8 @@ local function makeFlyV2Feature()
 			end
 		end)
 		active:onCleanup(function()
-			humanoid.PlatformStand = false
 			pcall(function()
+				humanoid.PlatformStand = false
 				humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
 			end)
 			for trackObj, spd in pairs(savedTrackSpeeds) do
@@ -3938,7 +3993,7 @@ local function makeFlyV2Feature()
 				end)
 			end
 			for part, value in pairs(collide) do
-				if part.Parent then
+				if part and part.Parent then
 					part.CanCollide = value
 				end
 			end
@@ -4633,7 +4688,7 @@ local function stopAutoMovePlayback()
 	AutoMove.playingSlot = nil
 	releaseAllSyntheticHolds()
 	AutoMove.playSlot.stop()
-	if AutoMove.onUiSync then
+	if type(AutoMove.onUiSync) == "function" then
 		AutoMove.onUiSync()
 	end
 end
@@ -4652,7 +4707,7 @@ local function playAutoMoveSlot(slotIndex)
 
 	stopAutoMovePlayback()
 	AutoMove.playingSlot = slotIndex
-	if AutoMove.onUiSync then
+	if type(AutoMove.onUiSync) == "function" then
 		AutoMove.onUiSync()
 	end
 
@@ -4856,7 +4911,7 @@ track(recRedBtn.Activated:Connect(function()
 	AutoMove.startCF = nil
 	syncRecStrokes()
 	autoMoveBar.Visible = false
-	if AutoMove.onUiSync then
+	if type(AutoMove.onUiSync) == "function" then
 		AutoMove.onUiSync()
 	end
 end))
@@ -5343,7 +5398,7 @@ local function makeAutoParkourFeature()
 	function feature.start()
 		if not parkourState.choice then
 			parkourState.choice = "atas"
-			if parkourState.onChoiceChanged then
+			if type(parkourState.onChoiceChanged) == "function" then
 				parkourState.onChoiceChanged()
 			end
 		end
@@ -5987,7 +6042,7 @@ for order, feature in ipairs(Manager.features) do
 					stopAutoMovePlayback()
 				end
 				AutoMove.slots[i] = nil
-				if AutoMove.onUiSync then
+				if type(AutoMove.onUiSync) == "function" then
 					AutoMove.onUiSync()
 				end
 				notify("Auto Move", "Rekaman slot " .. i .. " dihapus")
@@ -6270,8 +6325,8 @@ local function setWindowShown(shown)
 	local slide = UDim2.fromOffset(0, 14)
 	if shown then
 		window.Visible = true
-		window.Position = windowRest + slide
-		tween(window, Config.Anim.Slide, { Position = windowRest }, Enum.EasingStyle.Back)
+		window.Position = (windowRest or window.Position) + slide
+		tween(window, Config.Anim.Slide, { Position = windowRest or window.Position }, Enum.EasingStyle.Back)
 	else
 		windowRest = window.Position
 		tween(window, Config.Anim.Fast, { Position = windowRest + slide }, nil, function()
@@ -6396,7 +6451,9 @@ function Burza.destroy()
 	shortcutGoBtn.Visible = false
 	shortcutModeBtn.Visible = false
 	for _, connection in ipairs(connections) do
-		connection:Disconnect()
+		pcall(function()
+			connection:Disconnect()
+		end)
 	end
 	connections = {}
 	if viewportConnection then
