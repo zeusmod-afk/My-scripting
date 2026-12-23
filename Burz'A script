@@ -4,9 +4,7 @@ sprint / teleport to pin), menu 3 (bolt tab: speed, fly, inf jump, fps booster, 
 ESP MENU's: holo char, Athena char, holo nametag; EMOTE MENU's: sleep emote, flying mode,
 walk in air, invisible char), menu 4 (CUSTOM SPEED* tab: custom speed player/pin, speed switch item,
 high jump, Fly V2, auto switch item + floating item picker up to 6 items with GO / edit / STOP
-controls, plus: buat tombol pintasan pin di layar, auto move recorder maks 3*, hapus pin),
-menu 5 / tab scroll (REKOMENDASI SET: speed N-N, fly speed N-N, high jump N-N;
-Random Feature: kalkulator, free cam, auto parkour atas/bawah).
+controls, plus: buat tombol pintasan pin di layar, auto move recorder maks 3*, hapus pin).
 Client-side Luau in one file; builds a ScreenGui under PlayerGui.
 No game offsets are used. Tunables live in Config; asset ids stay nil until provided.
 Handle (also kept in shared["__BurzaHub"]): setEnabled(id, on), setCustomSpeed(n),
@@ -164,18 +162,6 @@ local Config = {
 		HideAccessories = true,
 		HideGuis = true,
 		HideEffects = true,
-	},
-
-	FreeCam = {
-		MoveSpeed = 42,
-		FastMultiplier = 2.2,
-		Sensitivity = 0.004,
-	},
-	AutoParkour = {
-		ScanRadius = 45,
-		ApproachDistance = 9.5,
-		CenterSnapDistance = 2.4,
-		CenterPullSpeed = 24,
 	},
 
 	Anim = { Fast = 0.14, Press = 0.08, Slide = 0.22, PressScale = 0.92 },
@@ -517,143 +503,6 @@ function Pure.nextSwitchIndex(currentIndex, count)
 	end
 	return currentIndex + 1
 end
-
-function Pure.computeSafeRange(baseValue, obstacleDensity, minFloor, maxCeiling, spread)
-	local base = Pure.isFinite(baseValue) and baseValue > 0 and baseValue or 16
-	local density = Pure.isFinite(obstacleDensity) and math.clamp(obstacleDensity, 0, 1) or 0.25
-	local halfSpan = math.max(2, spread or 4)
-	local center = base * (1.35 - density * 0.35)
-	local low = math.floor(math.clamp(center - halfSpan, minFloor, maxCeiling))
-	local high = math.floor(math.clamp(center + halfSpan, low + 1, maxCeiling))
-	return low, high
-end
-
-function Pure.evalCalcExpr(expr)
-	if type(expr) ~= "string" then
-		return nil, "Input kosong"
-	end
-	local s = string.gsub(expr, "%s+", "")
-	s = string.gsub(s, "×", "*")
-	s = string.gsub(s, "÷", "/")
-	if s == "" then
-		return nil, "Input kosong"
-	end
-	if string.match(s, "[^%d%+%-%*/%.%(%)]") then
-		return nil, "Karakter tidak valid"
-	end
-
-	local pos = 1
-	local len = #s
-	local parseExpr, parseTerm, parseFactor
-
-	local function peek()
-		if pos <= len then
-			return string.sub(s, pos, pos)
-		end
-		return nil
-	end
-
-	parseFactor = function()
-		local ch = peek()
-		if ch == "+" then
-			pos = pos + 1
-			return parseFactor()
-		elseif ch == "-" then
-			pos = pos + 1
-			local v = parseFactor()
-			return v and -v or nil
-		elseif ch == "(" then
-			pos = pos + 1
-			local val = parseExpr()
-			if not val or peek() ~= ")" then
-				return nil
-			end
-			pos = pos + 1
-			return val
-		end
-
-		local startPos = pos
-		local hasDot = false
-		while pos <= len do
-			local c = string.sub(s, pos, pos)
-			if string.match(c, "%d") then
-				pos = pos + 1
-			elseif c == "." and not hasDot then
-				hasDot = true
-				pos = pos + 1
-			else
-				break
-			end
-		end
-		if pos == startPos then
-			return nil
-		end
-		local num = tonumber(string.sub(s, startPos, pos - 1))
-		if not Pure.isFinite(num) then
-			return nil
-		end
-		return num
-	end
-
-	parseTerm = function()
-		local left = parseFactor()
-		if not left then
-			return nil
-		end
-		while true do
-			local op = peek()
-			if op == "*" or op == "/" then
-				pos = pos + 1
-				local right = parseFactor()
-				if not right then
-					return nil
-				end
-				if op == "*" then
-					left = left * right
-				else
-					if right == 0 then
-						return nil
-					end
-					left = left / right
-				end
-			else
-				break
-			end
-		end
-		return left
-	end
-
-	parseExpr = function()
-		local left = parseTerm()
-		if not left then
-			return nil
-		end
-		while true do
-			local op = peek()
-			if op == "+" or op == "-" then
-				pos = pos + 1
-				local right = parseTerm()
-				if not right then
-					return nil
-				end
-				if op == "+" then
-					left = left + right
-				else
-					left = left - right
-				end
-			else
-				break
-			end
-		end
-		return left
-	end
-
-	local result = parseExpr()
-	if not result or pos <= len or not Pure.isFinite(result) then
-		return nil, "Ekspresi salah"
-	end
-	return result, nil
-end
 -- PURE:END
 
 -- ------------------------------------------------------------------ setup
@@ -954,20 +803,6 @@ local customSpeedHeader = new("TextLabel", {
 	ZIndex = 2,
 }, nil)
 
-local recSetHeader = new("TextLabel", {
-	Name = "RekomendasiSetHeader",
-	LayoutOrder = 0,
-	Size = UDim2.new(1, -6, 0, 22),
-	BackgroundTransparency = 1,
-	Text = "REKOMENDASI SET",
-	TextColor3 = Palette.AccentLight,
-	Font = Enum.Font.GothamBlack,
-	TextSize = 14,
-	TextXAlignment = Enum.TextXAlignment.Left,
-	Visible = false,
-	ZIndex = 2,
-}, nil)
-
 local list = new("ScrollingFrame", {
 	Name = "Features",
 	Position = UDim2.fromOffset(10, 16),
@@ -984,7 +819,6 @@ local list = new("ScrollingFrame", {
 	ZIndex = 2,
 }, content)
 customSpeedHeader.Parent = list
-recSetHeader.Parent = list
 new("UIListLayout", { Padding = UDim.new(0, Config.Window.RowGap), SortOrder = Enum.SortOrder.LayoutOrder }, list)
 
 local PinStore = { slots = {}, folder = nil, armed = nil, activeSlot = 1, onChange = nil }
@@ -1060,8 +894,6 @@ local function updateHint()
 			text = Pure.speedHintText(Config.Speed.Max)
 		elseif View.tab == "gear" then
 			text = "CUSTOM SPEED*"
-		elseif View.tab == "scroll" then
-			text = "REKOMENDASI SET"
 		end
 	end
 	tabHint.Visible = text ~= nil
@@ -4917,483 +4749,6 @@ local function makeDeletePinFeature()
 	return feature
 end
 
--- ---------------------------------------------------------- menu 5 / scroll (REKOMENDASI SET & RANDOM FEATURE)
-
-local recRangeLabels = {
-	speed = nil,
-	fly_speed = nil,
-	high_jump = nil,
-}
-
-local function scanEnvironmentDensity(originPos, radius)
-	local char = LocalPlayer.Character
-	local params = OverlapParams.new()
-	params.FilterType = Enum.RaycastFilterType.Exclude
-	if char then
-		params.FilterDescendantsInstances = { char }
-	end
-	local nearParts = {}
-	pcall(function()
-		nearParts = workspace:GetPartBoundsInRadius(originPos, radius, params)
-	end)
-	local obstacles = 0
-	for _, p in ipairs(nearParts) do
-		if p:IsA("BasePart") and p.CanCollide and p.Size.Magnitude > 2 then
-			obstacles = obstacles + 1
-		end
-	end
-	return math.clamp(obstacles / 35, 0.05, 0.95)
-end
-
-local function scanAndRecommend(mode)
-	local _, humanoid, root = getParts(LocalPlayer)
-	local baseWalk = humanoid and humanoid.WalkSpeed or 16
-	local baseJump = (humanoid and (humanoid.UseJumpPower and humanoid.JumpPower or humanoid.JumpHeight * 4)) or 50
-	local origin = root and root.Position or Vector3.zero
-	local density = scanEnvironmentDensity(origin, 36)
-
-	if mode == "speed" then
-		local minS, maxS = Pure.computeSafeRange(math.max(baseWalk, 16), density, 16, 65, 5)
-		local mid = math.floor((minS + maxS) / 2)
-		Speed.value = mid
-		customSpeed = Pure.clampSpeed(mid, Config.Move.CustomSpeedMin, Config.Move.CustomSpeedMax) or mid
-		return string.format("%d-%d", minS, maxS), mid
-	elseif mode == "fly_speed" then
-		local minF, maxF = Pure.computeSafeRange(Config.Fly.DefaultSpeed, density * 0.85, 18, 95, 7)
-		local mid = math.floor((minF + maxF) / 2)
-		flyV2Speed = mid
-		Speed.value = mid
-		return string.format("%d-%d", minF, maxF), mid
-	elseif mode == "high_jump" then
-		local minJ, maxJ = Pure.computeSafeRange(math.max(baseJump, 50), density * 0.7, 45, 160, 10)
-		local mid = math.floor((minJ + maxJ) / 2)
-		customHighJump = math.clamp(mid, Config.Jump.Min, Config.Jump.Max)
-		return string.format("%d-%d", minJ, maxJ), customHighJump
-	end
-	return "16-24", 20
-end
-
-local function makeScanRecommendFeature(def)
-	local feature = {
-		id = def.id,
-		category = "scroll",
-		group = def.id,
-		name = def.name,
-		keywords = def.keywords,
-		customWidget = "rec_range_row",
-		scanMode = def.scanMode,
-		sectionHeader = def.sectionHeader,
-	}
-
-	function feature.start()
-		local rangeText, picked = scanAndRecommend(def.scanMode)
-		if recRangeLabels[def.scanMode] then
-			recRangeLabels[def.scanMode].Text = rangeText
-		end
-		notify("Rekomendasi Aman", string.format("%s: aman %s (set %g)", def.name, rangeText, picked))
-		Manager.set(feature.id, false)
-	end
-
-	function feature.stop() end
-
-	return feature
-end
-
--- Kalkulator melayang (tanpa keluar game)
-local calcFloatingBtn = new("TextButton", {
-	Name = "KalkulatorFloatBtn",
-	Position = UDim2.fromOffset(16, 316),
-	Size = UDim2.fromOffset(46, 46),
-	BackgroundColor3 = Palette.Accent,
-	BorderSizePixel = 0,
-	AutoButtonColor = false,
-	Text = "🧮",
-	TextSize = 22,
-	Font = Enum.Font.SourceSans,
-	TextColor3 = Palette.Text,
-	Active = true,
-	Visible = false,
-	ZIndex = 7,
-}, screenGui)
-new("UICorner", { CornerRadius = UDim.new(0.5, 0) }, calcFloatingBtn)
-new("UIStroke", { Color = Palette.Text, Thickness = 2 }, calcFloatingBtn)
-attachPress(calcFloatingBtn)
-local calcFloatDrag = attachDrag(calcFloatingBtn, calcFloatingBtn, function()
-	return 46
-end)
-
-local calcModal = new("Frame", {
-	Name = "KalkulatorModal",
-	Size = UDim2.fromOffset(220, 268),
-	BackgroundColor3 = Palette.Window,
-	BackgroundTransparency = 0.03,
-	BorderSizePixel = 0,
-	Active = true,
-	Visible = false,
-	ZIndex = 9,
-}, screenGui)
-local calcScale = new("UIScale", { Scale = scale }, calcModal)
-new("UIStroke", { Color = Palette.Accent, Thickness = 1.4 }, calcModal)
-new("UICorner", { CornerRadius = UDim.new(0, 10) }, calcModal)
-
-local calcTitleBar = new("Frame", {
-	Name = "TitleBar",
-	Size = UDim2.new(1, 0, 0, 28),
-	BackgroundColor3 = Color3.new(1, 1, 1),
-	BorderSizePixel = 0,
-	Active = true,
-	ZIndex = 9,
-}, calcModal)
-new("UIGradient", { Color = ColorSequence.new(Palette.SidebarFrom, Palette.SidebarTo), Rotation = 0 }, calcTitleBar)
-new("UICorner", { CornerRadius = UDim.new(0, 10) }, calcTitleBar)
-new("TextLabel", {
-	Position = UDim2.fromOffset(10, 0),
-	Size = UDim2.new(1, -36, 1, 0),
-	BackgroundTransparency = 1,
-	Text = "KALKULATOR",
-	TextColor3 = Palette.Text,
-	Font = Enum.Font.GothamBold,
-	TextSize = 12,
-	TextXAlignment = Enum.TextXAlignment.Left,
-	ZIndex = 10,
-}, calcTitleBar)
-local calcCloseBtn = new("TextButton", {
-	AnchorPoint = Vector2.new(1, 0.5),
-	Position = UDim2.new(1, -4, 0.5, 0),
-	Size = UDim2.fromOffset(22, 22),
-	BackgroundTransparency = 1,
-	Text = "X",
-	TextColor3 = Palette.Text,
-	Font = Enum.Font.GothamBold,
-	TextSize = 14,
-	ZIndex = 10,
-}, calcTitleBar)
-attachDrag(calcTitleBar, calcModal, function()
-	return 220 * scale
-end)
-
-local calcScreen = new("TextLabel", {
-	Name = "Display",
-	Position = UDim2.fromOffset(8, 34),
-	Size = UDim2.new(1, -16, 0, 34),
-	BackgroundColor3 = Palette.Row,
-	BorderSizePixel = 0,
-	Text = "0",
-	TextColor3 = Palette.Text,
-	Font = Enum.Font.GothamBold,
-	TextSize = 16,
-	TextXAlignment = Enum.TextXAlignment.Right,
-	TextTruncate = Enum.TextTruncate.AtEnd,
-	ZIndex = 10,
-}, calcModal)
-new("UICorner", { CornerRadius = UDim.new(0, 6) }, calcScreen)
-new("UIPadding", { PaddingRight = UDim.new(0, 8), PaddingLeft = UDim.new(0, 8) }, calcScreen)
-
-local calcExpr = ""
-local calcJustEvaluated = false
-
-local function setCalcDisplay(txt)
-	calcScreen.Text = txt
-end
-
-local calcPad = new("Frame", {
-	Position = UDim2.fromOffset(8, 74),
-	Size = UDim2.new(1, -16, 1, -82),
-	BackgroundTransparency = 1,
-	ZIndex = 10,
-}, calcModal)
-new("UIGridLayout", {
-	CellSize = UDim2.fromOffset(46, 38),
-	CellPadding = UDim2.fromOffset(6, 6),
-	SortOrder = Enum.SortOrder.LayoutOrder,
-}, calcPad)
-
-local calcKeys = {
-	"C", "⌫", "÷", "×",
-	"7", "8", "9", "-",
-	"4", "5", "6", "+",
-	"1", "2", "3", "=",
-	"0", ".", "(", ")",
-}
-
-for idx, keyText in ipairs(calcKeys) do
-	local keyBtn = new("TextButton", {
-		LayoutOrder = idx,
-		BackgroundColor3 = (keyText == "=") and Palette.BtnGo
-			or (keyText == "C" or keyText == "⌫") and Palette.BtnStop
-			or Palette.Row,
-		BorderSizePixel = 0,
-		AutoButtonColor = false,
-		Text = keyText,
-		TextColor3 = Palette.Text,
-		Font = Enum.Font.GothamBold,
-		TextSize = 14,
-		ZIndex = 11,
-	}, calcPad)
-	new("UICorner", { CornerRadius = UDim.new(0, 6) }, keyBtn)
-	attachPress(keyBtn)
-	track(keyBtn.Activated:Connect(function()
-		if keyText == "C" then
-			calcExpr = ""
-			calcJustEvaluated = false
-			setCalcDisplay("0")
-		elseif keyText == "⌫" then
-			if calcJustEvaluated then
-				calcExpr = ""
-				calcJustEvaluated = false
-				setCalcDisplay("0")
-			elseif #calcExpr > 0 then
-				calcExpr = string.sub(calcExpr, 1, #calcExpr - 1)
-				setCalcDisplay(calcExpr ~= "" and calcExpr or "0")
-			end
-		elseif keyText == "=" then
-			local result, errMsg = Pure.evalCalcExpr(calcExpr)
-			if result ~= nil then
-				calcExpr = Pure.formatNumber(result)
-				calcJustEvaluated = true
-				setCalcDisplay(calcExpr)
-			else
-				setCalcDisplay(errMsg or "Error")
-				calcJustEvaluated = true
-			end
-		else
-			if calcJustEvaluated and string.match(keyText, "[%d%.]") then
-				calcExpr = keyText
-			else
-				calcExpr = calcExpr .. keyText
-			end
-			calcJustEvaluated = false
-			setCalcDisplay(calcExpr ~= "" and calcExpr or "0")
-		end
-	end))
-end
-
-track(calcCloseBtn.Activated:Connect(function()
-	calcModal.Visible = false
-end))
-
-track(calcFloatingBtn.Activated:Connect(function()
-	if calcFloatDrag.moved then
-		return
-	end
-	calcModal.Visible = not calcModal.Visible
-end))
-
-local function makeKalkulatorFeature()
-	local feature = {
-		id = "kalkulator",
-		category = "scroll",
-		group = "kalkulator",
-		name = "kalkulator",
-		keywords = "kalkulator calculator hitung matematika tombol melayang",
-		sectionHeader = "Random Feature",
-	}
-
-	function feature.start()
-		calcFloatingBtn.Visible = true
-	end
-
-	function feature.stop()
-		calcFloatingBtn.Visible = false
-		calcModal.Visible = false
-	end
-
-	return feature
-end
-
-local function makeFreeCamFeature()
-	local feature = {
-		id = "free_cam",
-		category = "scroll",
-		group = "free_cam",
-		name = "free cam",
-		keywords = "free cam kamera bebas tanpa halangan noclip camera",
-	}
-	local slot = makeSessionSlot()
-
-	function feature.start()
-		local camera = workspace.CurrentCamera
-		if not camera then
-			notify("Free Cam", "Kamera tidak ditemukan")
-			Manager.set(feature.id, false)
-			return
-		end
-
-		local active = Session.new()
-		slot.session = active
-
-		local prevType = camera.CameraType
-		local prevSubject = camera.CameraSubject
-		local prevCFrame = camera.CFrame
-		local pos = prevCFrame.Position
-		local yaw, pitch = prevCFrame:ToEulerAnglesYXZ()
-
-		camera.CameraType = Enum.CameraType.Scriptable
-
-		active:connect(UserInputService.InputChanged, function(input, gameProcessed)
-			if gameProcessed or active.cancelled then
-				return
-			end
-			if input.UserInputType == Enum.UserInputType.MouseMovement
-				or input.UserInputType == Enum.UserInputType.Touch then
-				local delta = input.Delta
-				yaw = yaw - delta.X * Config.FreeCam.Sensitivity
-				pitch = math.clamp(pitch - delta.Y * Config.FreeCam.Sensitivity, math.rad(-85), math.rad(85))
-			end
-		end)
-
-		active:connect(RunService.RenderStepped, function(dt)
-			local curCam = workspace.CurrentCamera
-			if not curCam or active.cancelled then
-				return
-			end
-			curCam.CameraType = Enum.CameraType.Scriptable
-			local rot = CFrame.fromEulerAnglesYXZ(pitch, yaw, 0)
-			local _, hum = getParts(LocalPlayer)
-			local right, forward = readMoveInput(hum or { MoveDirection = Vector3.zero }, rot)
-			local upDown = 0
-			if UserInputService:IsKeyDown(Enum.KeyCode.E) or UserInputService:IsKeyDown(Enum.KeyCode.Space) then
-				upDown = upDown + 1
-			end
-			if UserInputService:IsKeyDown(Enum.KeyCode.Q) or UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then
-				upDown = upDown - 1
-			end
-			local speed = Config.FreeCam.MoveSpeed
-			if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then
-				speed = speed * Config.FreeCam.FastMultiplier
-			end
-			local moveVec = (rot.LookVector * forward + rot.RightVector * right + Vector3.new(0, upDown, 0))
-			if moveVec.Magnitude > 1 then
-				moveVec = moveVec.Unit
-			end
-			pos = pos + moveVec * speed * dt
-			curCam.CFrame = CFrame.new(pos) * rot
-		end)
-
-		active:onCleanup(function()
-			local curCam = workspace.CurrentCamera
-			if curCam then
-				pcall(function()
-					curCam.CameraType = prevType
-					if prevSubject then
-						curCam.CameraSubject = prevSubject
-					end
-					curCam.CFrame = prevCFrame
-				end)
-			end
-		end)
-	end
-
-	function feature.stop()
-		slot.stop()
-	end
-
-	return feature
-end
-
--- Auto Parkour (pilih daratan terdekat: Atas atau Bawah, lalu otomatis lompat & berhenti di tengah)
-local parkourState = {
-	choice = nil, -- "atas" atau "bawah"
-	onChoiceChanged = nil,
-}
-
-local function findNearestPlatform(rootPos, directionChoice)
-	local char = LocalPlayer.Character
-	local params = OverlapParams.new()
-	params.FilterType = Enum.RaycastFilterType.Exclude
-	if char then
-		params.FilterDescendantsInstances = { char }
-	end
-	local candidates = {}
-	pcall(function()
-		candidates = workspace:GetPartBoundsInRadius(rootPos, Config.AutoParkour.ScanRadius, params)
-	end)
-
-	local bestPart = nil
-	local bestScore = math.huge
-	for _, p in ipairs(candidates) do
-		if p:IsA("BasePart") and p.Anchored and p.CanCollide and p.Size.X >= 2 and p.Size.Z >= 2 then
-			local topY = p.Position.Y + p.Size.Y * 0.5
-			local dy = topY - rootPos.Y
-			local validDir = (directionChoice == "atas" and dy > 1.2) or (directionChoice == "bawah" and dy < -1.2)
-			if validDir then
-				local centerTop = Vector3.new(p.Position.X, topY, p.Position.Z)
-				local dist = (centerTop - rootPos).Magnitude
-				if dist < bestScore then
-					bestScore = dist
-					bestPart = p
-				end
-			end
-		end
-	end
-	return bestPart
-end
-
-local function makeAutoParkourFeature()
-	local feature = {
-		id = "auto_parkour",
-		category = "scroll",
-		group = "auto_parkour",
-		name = "auto parkour",
-		keywords = "auto parkour lompat daratan terdekat atas bawah tengah",
-		customWidget = "auto_parkour_block",
-	}
-	local slot = makeSessionSlot()
-
-	function feature.start()
-		if not parkourState.choice then
-			parkourState.choice = "atas"
-			if parkourState.onChoiceChanged then
-				parkourState.onChoiceChanged()
-			end
-		end
-		notify("Auto Parkour", "Pilih daratan terdekat: Atas atau Bawah, lalu berjalan mendekat")
-
-		local active = Session.new()
-		slot.session = active
-		local lastJumpAt = -math.huge
-
-		active:connect(RunService.Heartbeat, function(dt)
-			local char, hum, root = getParts(LocalPlayer)
-			if not char or not hum or not root or not parkourState.choice then
-				return
-			end
-			local targetPart = findNearestPlatform(root.Position, parkourState.choice)
-			if not targetPart then
-				return
-			end
-
-			local topY = targetPart.Position.Y + targetPart.Size.Y * 0.5
-			local centerTarget = Vector3.new(targetPart.Position.X, topY + 2.5, targetPart.Position.Z)
-			local horizDelta = Vector3.new(centerTarget.X - root.Position.X, 0, centerTarget.Z - root.Position.Z)
-			local horizDist = horizDelta.Magnitude
-
-			if horizDist <= Config.AutoParkour.ApproachDistance then
-				local now = os.clock()
-				if now - lastJumpAt > 0.45 then
-					lastJumpAt = now
-					hum.Jump = true
-					hum:ChangeState(Enum.HumanoidStateType.Jumping)
-				end
-				if horizDist <= Config.AutoParkour.CenterSnapDistance and math.abs(root.Position.Y - (topY + 3)) <= 3.5 then
-					local pullStep = math.min(1, Config.AutoParkour.CenterPullSpeed * dt)
-					local centeredPos = root.Position:Lerp(Vector3.new(targetPart.Position.X, root.Position.Y, targetPart.Position.Z), pullStep)
-					char:PivotTo(CFrame.new(centeredPos) * root.CFrame.Rotation)
-					root.AssemblyLinearVelocity = Vector3.zero
-					root.AssemblyAngularVelocity = Vector3.zero
-					hum:MoveTo(Vector3.new(targetPart.Position.X, topY, targetPart.Position.Z))
-				end
-			end
-		end)
-	end
-
-	function feature.stop()
-		slot.stop()
-	end
-
-	return feature
-end
-
 Manager.register(makeSprintFeature({
 	id = "sprint_normal",
 	name = "sprint to player (normal)",
@@ -5447,29 +4802,6 @@ Manager.register(makeShortcutPinsFeature())
 Manager.register(makeAutoMoveFeature())
 Manager.register(makeDeletePinFeature())
 
-Manager.register(makeScanRecommendFeature({
-	id = "rec_speed",
-	name = "speed",
-	keywords = "rekomendasi speed scan aman kecepatan",
-	scanMode = "speed",
-	sectionHeader = "REKOMENDASI SET",
-}))
-Manager.register(makeScanRecommendFeature({
-	id = "rec_fly_speed",
-	name = "fly speed",
-	keywords = "rekomendasi fly speed scan aman terbang",
-	scanMode = "fly_speed",
-}))
-Manager.register(makeScanRecommendFeature({
-	id = "rec_high_jump",
-	name = "high jump",
-	keywords = "rekomendasi high jump scan aman lompat tinggi",
-	scanMode = "high_jump",
-}))
-Manager.register(makeKalkulatorFeature())
-Manager.register(makeFreeCamFeature())
-Manager.register(makeAutoParkourFeature())
-
 -- -------------------------------------------------------- tabs, rows, search
 
 local rows = {}
@@ -5494,7 +4826,6 @@ local function refreshView()
 	end
 
 	customSpeedHeader.Visible = (not searching) and (View.tab == "gear")
-	recSetHeader.Visible = (not searching) and (View.tab == "scroll")
 
 	local showHome = (not searching) and View.tab == "home"
 	home.Visible = showHome
@@ -5580,185 +4911,7 @@ for order, feature in ipairs(Manager.features) do
 	end
 
 	local rowLayoutOrder = order * 10
-	if feature.customWidget == "rec_range_row" then
-		local frame = new("Frame", {
-			Name = "Row_" .. feature.id,
-			LayoutOrder = rowLayoutOrder,
-			Size = UDim2.new(1, -6, 0, Config.Window.RowHeight),
-			BackgroundTransparency = 1,
-			Visible = false,
-			ZIndex = 2,
-		}, list)
-
-		new("TextLabel", {
-			Name = "Label",
-			Size = UDim2.new(0.45, 0, 1, 0),
-			BackgroundTransparency = 1,
-			Text = feature.name,
-			TextColor3 = Palette.Text,
-			Font = Enum.Font.GothamMedium,
-			TextSize = 15,
-			TextXAlignment = Enum.TextXAlignment.Left,
-			TextTruncate = Enum.TextTruncate.AtEnd,
-			ZIndex = 2,
-		}, frame)
-
-		local rangeBadge = new("TextButton", {
-			Name = "RangeBadge",
-			AnchorPoint = Vector2.new(1, 0.5),
-			Position = UDim2.new(1, -2, 0.5, 0),
-			Size = UDim2.fromOffset(78, 22),
-			BackgroundColor3 = Palette.Row,
-			BorderSizePixel = 0,
-			AutoButtonColor = false,
-			Text = "N-N",
-			TextColor3 = Palette.AccentLight,
-			Font = Enum.Font.GothamBold,
-			TextSize = 12,
-			ZIndex = 3,
-		}, frame)
-		new("UICorner", { CornerRadius = UDim.new(0, 6) }, rangeBadge)
-		new("UIStroke", { Color = Palette.Stroke, Thickness = 1 }, rangeBadge)
-		attachPress(rangeBadge)
-		recRangeLabels[feature.scanMode] = rangeBadge
-
-		track(rangeBadge.Activated:Connect(function()
-			local txt, val = scanAndRecommend(feature.scanMode)
-			rangeBadge.Text = txt
-			notify("Rekomendasi Aman", string.format("%s: aman %s (set %g)", feature.name, txt, val))
-		end))
-
-		table.insert(rows, {
-			frame = frame,
-			category = feature.category,
-			haystack = feature.name .. " " .. feature.keywords .. " rekomendasi aman n-n",
-		})
-	elseif feature.customWidget == "auto_parkour_block" then
-		local block = new("Frame", {
-			Name = "Row_" .. feature.id,
-			LayoutOrder = rowLayoutOrder,
-			Size = UDim2.new(1, -6, 0, 52),
-			BackgroundTransparency = 1,
-			Visible = false,
-			ZIndex = 2,
-		}, list)
-
-		new("TextLabel", {
-			Position = UDim2.fromOffset(0, 0),
-			Size = UDim2.new(0.55, 0, 0, 24),
-			BackgroundTransparency = 1,
-			Text = feature.name,
-			TextColor3 = Palette.Text,
-			Font = Enum.Font.GothamMedium,
-			TextSize = 15,
-			TextXAlignment = Enum.TextXAlignment.Left,
-			ZIndex = 2,
-		}, block)
-
-		local toggle = new("TextButton", {
-			Name = "Toggle",
-			AnchorPoint = Vector2.new(0.5, 0),
-			Position = UDim2.new(1, -28, 0, 0),
-			Size = UDim2.fromOffset(52, 24),
-			BackgroundColor3 = Palette.SwitchOff,
-			BorderSizePixel = 0,
-			AutoButtonColor = false,
-			Text = "OFF",
-			TextColor3 = Palette.Text,
-			Font = Enum.Font.GothamBold,
-			TextSize = 12,
-			TextXAlignment = Enum.TextXAlignment.Right,
-			ZIndex = 2,
-		}, block)
-		new("UICorner", { CornerRadius = UDim.new(0.5, 0) }, toggle)
-		new("UIPadding", { PaddingLeft = UDim.new(0, 9), PaddingRight = UDim.new(0, 9) }, toggle)
-
-		local knob = new("Frame", {
-			Name = "Knob",
-			AnchorPoint = Vector2.new(0.5, 0.5),
-			Position = KNOB_OFF,
-			Size = UDim2.fromOffset(18, 18),
-			BackgroundColor3 = Palette.Knob,
-			BorderSizePixel = 0,
-			ZIndex = 3,
-		}, toggle)
-		new("UICorner", { CornerRadius = UDim.new(0.5, 0) }, knob)
-
-		feature.ui = {
-			setOn = function(on)
-				toggle.Text = on and "ON" or "OFF"
-				toggle.TextXAlignment = on and Enum.TextXAlignment.Left or Enum.TextXAlignment.Right
-				tween(toggle, Config.Anim.Fast, { BackgroundColor3 = on and Palette.Accent or Palette.SwitchOff })
-				tween(knob, Config.Anim.Fast, { Position = on and KNOB_ON or KNOB_OFF }, Enum.EasingStyle.Back)
-			end,
-		}
-		track(toggle.Activated:Connect(function()
-			Manager.set(feature.id, not feature.enabled)
-		end))
-
-		local atasBtn = new("TextButton", {
-			Name = "DirAtas",
-			Position = UDim2.fromOffset(0, 27),
-			Size = UDim2.fromOffset(72, 22),
-			BackgroundColor3 = Palette.Row,
-			BorderSizePixel = 0,
-			AutoButtonColor = false,
-			Text = "Atas",
-			TextColor3 = Palette.Text,
-			Font = Enum.Font.GothamBold,
-			TextSize = 11,
-			ZIndex = 3,
-		}, block)
-		new("UICorner", { CornerRadius = UDim.new(0, 6) }, atasBtn)
-		attachPress(atasBtn)
-
-		local bawahBtn = new("TextButton", {
-			Name = "DirBawah",
-			Position = UDim2.fromOffset(78, 27),
-			Size = UDim2.fromOffset(78, 22),
-			BackgroundColor3 = Palette.Row,
-			BorderSizePixel = 0,
-			AutoButtonColor = false,
-			Text = "Bawah",
-			TextColor3 = Palette.Text,
-			Font = Enum.Font.GothamBold,
-			TextSize = 11,
-			ZIndex = 3,
-		}, block)
-		new("UICorner", { CornerRadius = UDim.new(0, 6) }, bawahBtn)
-		attachPress(bawahBtn)
-
-		local function syncParkourChoice()
-			atasBtn.BackgroundColor3 = (parkourState.choice == "atas") and Palette.Accent or Palette.Row
-			bawahBtn.BackgroundColor3 = (parkourState.choice == "bawah") and Palette.Accent or Palette.Row
-		end
-		parkourState.onChoiceChanged = syncParkourChoice
-		syncParkourChoice()
-
-		track(atasBtn.Activated:Connect(function()
-			parkourState.choice = "atas"
-			syncParkourChoice()
-			if not feature.enabled then
-				Manager.set(feature.id, true)
-			end
-			notify("Auto Parkour", "Target daratan terdekat: ATAS")
-		end))
-
-		track(bawahBtn.Activated:Connect(function()
-			parkourState.choice = "bawah"
-			syncParkourChoice()
-			if not feature.enabled then
-				Manager.set(feature.id, true)
-			end
-			notify("Auto Parkour", "Target daratan terdekat: BAWAH")
-		end))
-
-		table.insert(rows, {
-			frame = block,
-			category = feature.category,
-			haystack = feature.name .. " " .. feature.keywords .. " atas bawah tengah",
-		})
-	elseif feature.customWidget == "auto_switch_block" then
+	if feature.customWidget == "auto_switch_block" then
 		local blockHeight = 56
 		local block = new("Frame", {
 			Name = "Row_" .. feature.id,
@@ -6155,7 +5308,7 @@ for order, feature in ipairs(Manager.features) do
 				BackgroundColor3 = Palette.Knob,
 				BorderSizePixel = 0,
 				ZIndex = 3,
-			}, frame)
+			}, toggle)
 			new("UICorner", { CornerRadius = UDim.new(0.5, 0) }, knob)
 			local function squash(wide)
 				tween(knob, Config.Anim.Press, { Size = UDim2.fromOffset(wide and 24 or 18, 18) })
@@ -6318,15 +5471,12 @@ local function applyLayout()
 	itemFloatingScale.Scale = scale
 	pinQuickScale.Scale = scale
 	deletePinScale.Scale = scale
-	calcScale.Scale = scale
 	reclamp(window, windowWidth())
 	reclamp(picker, pickerWidth())
 	reclamp(itemFloating, itemPickerWidth())
 	reclamp(pinQuickModal, 270 * scale)
 	reclamp(deletePinModal, 270 * scale)
-	reclamp(calcModal, 220 * scale)
 	reclamp(bubble, Config.Bubble.Size)
-	reclamp(calcFloatingBtn, 46)
 	reclamp(shortcutPlusBtn, Config.ShortcutPins.Size)
 	reclamp(shortcutGoBtn, Config.ShortcutPins.Size)
 	reclamp(shortcutModeBtn, Config.ShortcutPins.Size)
@@ -6349,7 +5499,6 @@ placeCentered(picker, pickerWidth(), Config.Picker.Height * scale)
 placeCentered(itemFloating, itemPickerWidth(), Config.ItemPicker.Height * scale)
 placeCentered(pinQuickModal, 270 * scale, 238 * scale)
 placeCentered(deletePinModal, 270 * scale, 210 * scale)
-placeCentered(calcModal, 220 * scale, 268 * scale)
 track(workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(bindCamera))
 bindCamera()
 PinStore.refreshUi()
@@ -6389,8 +5538,6 @@ function Burza.destroy()
 	itemFloating.Visible = false
 	pinQuickModal.Visible = false
 	deletePinModal.Visible = false
-	calcModal.Visible = false
-	calcFloatingBtn.Visible = false
 	autoMoveBar.Visible = false
 	shortcutPlusBtn.Visible = false
 	shortcutGoBtn.Visible = false
