@@ -546,19 +546,72 @@ local function tween(instance, seconds, goals, style, onDone)
 	return playing
 end
 
-local function attachPress(button)
-	local pressScale = new("UIScale", { Name = "Press", Scale = 1 }, button)
+local function attachPress(button, pressFactor)
+	local factor = pressFactor or Config.Anim.PressScale
+	local pressScale = button:FindFirstChild("Press")
+	if not pressScale or not pressScale:IsA("UIScale") then
+		pressScale = new("UIScale", { Name = "Press", Scale = 1 }, button)
+	end
 	local function release()
-		tween(pressScale, Config.Anim.Press, { Scale = 1 })
+		tween(pressScale, Config.Anim.Press, { Scale = 1 }, Enum.EasingStyle.Back)
 	end
 	track(button.InputBegan:Connect(function(input)
 		local inputType = input.UserInputType
 		if inputType == Enum.UserInputType.MouseButton1 or inputType == Enum.UserInputType.Touch then
-			tween(pressScale, Config.Anim.Press, { Scale = Config.Anim.PressScale })
+			tween(pressScale, Config.Anim.Press, { Scale = factor }, Enum.EasingStyle.Quad)
 		end
 	end))
 	track(button.InputEnded:Connect(release))
 	track(button.MouseLeave:Connect(release))
+end
+
+local function animatePanelVisibility(panel, scaleObj, shown, tokenRef, baseScaleFn, slideOffset)
+	local currentShown = panel.Visible
+	if shown == currentShown and (not scaleObj or math.abs(scaleObj.Scale - (shown and (baseScaleFn and baseScaleFn() or 1) or scaleObj.Scale)) < 1e-3) then
+		return
+	end
+	tokenRef.value = tokenRef.value + 1
+	local myToken = tokenRef.value
+	local targetScale = baseScaleFn and baseScaleFn() or 1
+	local offset = slideOffset or UDim2.fromOffset(0, 12)
+
+	if shown then
+		panel.Visible = true
+		if scaleObj then
+			scaleObj.Scale = math.max(targetScale * 0.86, 0.2)
+			tween(scaleObj, Config.Anim.Slide, { Scale = targetScale }, Enum.EasingStyle.Back)
+		end
+		if slideOffset then
+			local restPos = panel.Position
+			panel.Position = restPos + offset
+			tween(panel, Config.Anim.Slide, { Position = restPos }, Enum.EasingStyle.Back)
+		end
+	else
+		if scaleObj then
+			tween(scaleObj, Config.Anim.Fast, { Scale = math.max(targetScale * 0.88, 0.2) }, Enum.EasingStyle.Quad)
+		end
+		if slideOffset then
+			local restPos = panel.Position
+			tween(panel, Config.Anim.Fast, { Position = restPos + offset }, Enum.EasingStyle.Quad, function()
+				if tokenRef.value == myToken then
+					panel.Visible = false
+					panel.Position = restPos
+					if scaleObj then
+						scaleObj.Scale = targetScale
+					end
+				end
+			end)
+		else
+			task.delay(Config.Anim.Fast, function()
+				if tokenRef.value == myToken then
+					panel.Visible = false
+					if scaleObj then
+						scaleObj.Scale = targetScale
+					end
+				end
+			end)
+		end
+	end
 end
 
 local function viewportSize()
@@ -1011,6 +1064,7 @@ local pickerClose = new("TextButton", {
 	Font = Enum.Font.GothamBold,
 	TextSize = 16,
 }, pickerTitleBar)
+attachPress(pickerClose)
 local pickerList = new("ScrollingFrame", {
 	Name = "Players",
 	Position = UDim2.fromOffset(6, 38),
@@ -1039,7 +1093,7 @@ local pickerEmpty = new("TextLabel", {
 	Visible = false,
 }, picker)
 
-local Picker = { owner = nil, onPick = nil, onCancel = nil }
+local Picker = { owner = nil, onPick = nil, onCancel = nil, animToken = { value = 0 } }
 local playerButtons = {}
 
 function Picker.refresh()
@@ -1065,6 +1119,7 @@ function Picker.refresh()
 			Size = UDim2.new(1, -6, 0, 30),
 			BackgroundColor3 = Palette.Row,
 			BorderSizePixel = 0,
+			AutoButtonColor = false,
 			Text = Pure.playerLabel(player.DisplayName, player.Name),
 			TextColor3 = Palette.Text,
 			Font = Enum.Font.GothamMedium,
@@ -1074,6 +1129,7 @@ function Picker.refresh()
 		}, pickerList)
 		new("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 8) }, button)
 		new("UICorner", { CornerRadius = UDim.new(0, 6) }, button)
+		attachPress(button)
 		button.Activated:Connect(function()
 			Picker.choose(player)
 		end)
@@ -1086,12 +1142,16 @@ function Picker.open(owner, title, onPick, onCancel)
 	Picker.owner, Picker.onPick, Picker.onCancel = owner, onPick, onCancel
 	pickerTitle.Text = title
 	Picker.refresh()
-	picker.Visible = true
+	animatePanelVisibility(picker, pickerScale, true, Picker.animToken, function()
+		return scale
+	end)
 end
 
 function Picker.close()
 	Picker.owner, Picker.onPick, Picker.onCancel = nil, nil, nil
-	picker.Visible = false
+	animatePanelVisibility(picker, pickerScale, false, Picker.animToken, function()
+		return scale
+	end)
 end
 
 function Picker.closeFor(owner)
@@ -1145,6 +1205,7 @@ local ItemState = {
 	activeIndex = nil,
 	onSelectionChanged = nil,
 	onStateChanged = nil,
+	animToken = { value = 0 },
 }
 
 local function notifySelectionChanged()
@@ -1226,6 +1287,7 @@ local itemClearBtn = new("TextButton", {
 	Size = UDim2.fromOffset(34, 20),
 	BackgroundColor3 = Palette.SwitchOff,
 	BorderSizePixel = 0,
+	AutoButtonColor = false,
 	Text = "CLR",
 	TextColor3 = Palette.Text,
 	Font = Enum.Font.GothamBold,
@@ -1233,6 +1295,7 @@ local itemClearBtn = new("TextButton", {
 	ZIndex = 8,
 }, itemTitleBar)
 new("UICorner", { CornerRadius = UDim.new(0, 5) }, itemClearBtn)
+attachPress(itemClearBtn)
 
 local itemCloseBtn = new("TextButton", {
 	Name = "Close",
@@ -1246,6 +1309,7 @@ local itemCloseBtn = new("TextButton", {
 	TextSize = 14,
 	ZIndex = 8,
 }, itemTitleBar)
+attachPress(itemCloseBtn)
 
 local itemScroll = new("ScrollingFrame", {
 	Name = "Items",
@@ -1354,11 +1418,15 @@ local function toggleFloatingItemPicker()
 	if nextVisible then
 		refreshFloatingItems()
 	end
-	itemFloating.Visible = nextVisible
+	animatePanelVisibility(itemFloating, itemFloatingScale, nextVisible, ItemState.animToken, function()
+		return scale
+	end)
 end
 
 track(itemCloseBtn.Activated:Connect(function()
-	itemFloating.Visible = false
+	animatePanelVisibility(itemFloating, itemFloatingScale, false, ItemState.animToken, function()
+		return scale
+	end)
 end))
 
 track(itemClearBtn.Activated:Connect(function()
@@ -4015,6 +4083,7 @@ local pinQuickModal = new("Frame", {
 	ZIndex = 8,
 }, screenGui)
 local pinQuickScale = new("UIScale", { Scale = scale }, pinQuickModal)
+local pinQuickToken = { value = 0 }
 new("UIStroke", { Color = Palette.Accent, Thickness = 1.4 }, pinQuickModal)
 new("UICorner", { CornerRadius = UDim.new(0, 10) }, pinQuickModal)
 
@@ -4050,6 +4119,7 @@ local pinQuickClose = new("TextButton", {
 	TextSize = 14,
 	ZIndex = 9,
 }, pinQuickTitleBar)
+attachPress(pinQuickClose)
 
 local pinQuickModeRowBtn = new("TextButton", {
 	Name = "SwitchPinModeBtn",
@@ -4133,7 +4203,9 @@ local function refreshPinQuickModal()
 				refreshPinQuickModal()
 				return
 			end
-			pinQuickModal.Visible = false
+			animatePanelVisibility(pinQuickModal, pinQuickScale, false, pinQuickToken, function()
+				return scale
+			end)
 			if PinStore.armed then
 				PinStore.tap(i)
 			else
@@ -4153,7 +4225,9 @@ local function refreshPinQuickModal()
 end
 
 track(pinQuickClose.Activated:Connect(function()
-	pinQuickModal.Visible = false
+	animatePanelVisibility(pinQuickModal, pinQuickScale, false, pinQuickToken, function()
+		return scale
+	end)
 end))
 attachDrag(pinQuickTitleBar, pinQuickModal, function()
 	return 270 * scale
@@ -4181,10 +4255,13 @@ track(shortcutGoBtn.Activated:Connect(function()
 	if shortcutGoDrag.moved then
 		return
 	end
-	pinQuickModal.Visible = not pinQuickModal.Visible
-	if pinQuickModal.Visible then
+	local nextVisible = not pinQuickModal.Visible
+	if nextVisible then
 		refreshPinQuickModal()
 	end
+	animatePanelVisibility(pinQuickModal, pinQuickScale, nextVisible, pinQuickToken, function()
+		return scale
+	end)
 end))
 
 local deletePinModal = new("Frame", {
@@ -4198,6 +4275,7 @@ local deletePinModal = new("Frame", {
 	ZIndex = 8,
 }, screenGui)
 local deletePinScale = new("UIScale", { Scale = scale }, deletePinModal)
+local deletePinToken = { value = 0 }
 new("UIStroke", { Color = Palette.PinRed, Thickness = 1.4 }, deletePinModal)
 new("UICorner", { CornerRadius = UDim.new(0, 10) }, deletePinModal)
 
@@ -4233,6 +4311,7 @@ local deletePinClose = new("TextButton", {
 	TextSize = 14,
 	ZIndex = 9,
 }, deletePinTitleBar)
+attachPress(deletePinClose)
 
 local deletePinGrid = new("Frame", {
 	Position = UDim2.fromOffset(10, 38),
@@ -4283,7 +4362,9 @@ local function refreshDeletePinModal()
 end
 
 track(deletePinClose.Activated:Connect(function()
-	deletePinModal.Visible = false
+	animatePanelVisibility(deletePinModal, deletePinScale, false, deletePinToken, function()
+		return scale
+	end)
 end))
 attachDrag(deletePinTitleBar, deletePinModal, function()
 	return 270 * scale
@@ -4885,8 +4966,8 @@ for index, tab in ipairs(Tabs) do
 	end))
 end
 
-local KNOB_OFF = UDim2.new(1, -41, 0.5, 0)
-local KNOB_ON = UDim2.new(1, -15, 0.5, 0)
+local KNOB_OFF = UDim2.new(0, 12, 0.5, 0)
+local KNOB_ON = UDim2.new(1, -12, 0.5, 0)
 
 for order, feature in ipairs(Manager.features) do
 	if feature.sectionHeader then
@@ -5236,10 +5317,13 @@ for order, feature in ipairs(Manager.features) do
 		deletePinCountLabel = openDelBtn
 
 		track(openDelBtn.Activated:Connect(function()
-			deletePinModal.Visible = not deletePinModal.Visible
-			if deletePinModal.Visible then
+			local nextVisible = not deletePinModal.Visible
+			if nextVisible then
 				refreshDeletePinModal()
 			end
+			animatePanelVisibility(deletePinModal, deletePinScale, nextVisible, deletePinToken, function()
+				return scale
+			end)
 		end))
 
 		table.insert(rows, {
@@ -5278,17 +5362,23 @@ for order, feature in ipairs(Manager.features) do
 			BackgroundColor3 = isAction and Palette.Accent or Palette.SwitchOff,
 			BorderSizePixel = 0,
 			AutoButtonColor = false,
-			Text = isAction and feature.actionLabel or "OFF",
-			TextColor3 = Palette.Text,
-			Font = Enum.Font.GothamBold,
-			TextSize = 12,
-			TextXAlignment = isAction and Enum.TextXAlignment.Center or Enum.TextXAlignment.Right,
+			Text = "",
 			ZIndex = 2,
 		}, frame)
 		new("UICorner", { CornerRadius = UDim.new(0.5, 0) }, toggle)
-		new("UIPadding", { PaddingLeft = UDim.new(0, 9), PaddingRight = UDim.new(0, 9) }, toggle)
 
 		if isAction then
+			new("TextLabel", {
+				Name = "ActionText",
+				Size = UDim2.fromScale(1, 1),
+				BackgroundTransparency = 1,
+				Text = feature.actionLabel,
+				TextColor3 = Palette.Text,
+				Font = Enum.Font.GothamBold,
+				TextSize = 12,
+				TextXAlignment = Enum.TextXAlignment.Center,
+				ZIndex = 3,
+			}, toggle)
 			attachPress(toggle)
 			feature.ui = {
 				setOn = function(on)
@@ -5300,6 +5390,20 @@ for order, feature in ipairs(Manager.features) do
 				end,
 			}
 		else
+			attachPress(toggle, 0.95)
+			local stateLabel = new("TextLabel", {
+				Name = "StateText",
+				Position = UDim2.fromOffset(5, 0),
+				Size = UDim2.new(1, -10, 1, 0),
+				BackgroundTransparency = 1,
+				Text = "OFF",
+				TextColor3 = Palette.Text,
+				Font = Enum.Font.GothamBold,
+				TextSize = 10,
+				TextXAlignment = Enum.TextXAlignment.Right,
+				ZIndex = 3,
+			}, toggle)
+
 			local knob = new("Frame", {
 				Name = "Knob",
 				AnchorPoint = Vector2.new(0.5, 0.5),
@@ -5307,11 +5411,12 @@ for order, feature in ipairs(Manager.features) do
 				Size = UDim2.fromOffset(18, 18),
 				BackgroundColor3 = Palette.Knob,
 				BorderSizePixel = 0,
-				ZIndex = 3,
+				ZIndex = 4,
 			}, toggle)
 			new("UICorner", { CornerRadius = UDim.new(0.5, 0) }, knob)
+
 			local function squash(wide)
-				tween(knob, Config.Anim.Press, { Size = UDim2.fromOffset(wide and 24 or 18, 18) })
+				tween(knob, Config.Anim.Press, { Size = UDim2.fromOffset(wide and 22 or 18, 18) })
 			end
 			track(toggle.InputBegan:Connect(function(input)
 				local inputType = input.UserInputType
@@ -5327,8 +5432,8 @@ for order, feature in ipairs(Manager.features) do
 			end))
 			feature.ui = {
 				setOn = function(on)
-					toggle.Text = on and "ON" or "OFF"
-					toggle.TextXAlignment = on and Enum.TextXAlignment.Left or Enum.TextXAlignment.Right
+					stateLabel.Text = on and "ON" or "OFF"
+					stateLabel.TextXAlignment = on and Enum.TextXAlignment.Left or Enum.TextXAlignment.Right
 					tween(toggle, Config.Anim.Fast, { BackgroundColor3 = on and Palette.Accent or Palette.SwitchOff })
 					tween(knob, Config.Anim.Fast, { Position = on and KNOB_ON or KNOB_OFF }, Enum.EasingStyle.Back)
 				end,
@@ -5395,6 +5500,7 @@ local bubble = new("TextButton", {
 	ZIndex = 6,
 }, screenGui)
 new("UICorner", { CornerRadius = UDim.new(0.5, 0) }, bubble)
+attachPress(bubble)
 
 local bubbleDrag = attachDrag(bubble, bubble, function()
 	return Config.Bubble.Size
@@ -5423,16 +5529,20 @@ local function setWindowShown(shown)
 	local slide = UDim2.fromOffset(0, 14)
 	if shown then
 		window.Visible = true
-		window.Position = windowRest + slide
-		tween(window, Config.Anim.Slide, { Position = windowRest }, Enum.EasingStyle.Back)
+		window.Position = (windowRest or window.Position) + slide
+		windowScale.Scale = math.max(scale * 0.86, 0.2)
+		tween(window, Config.Anim.Slide, { Position = windowRest or window.Position }, Enum.EasingStyle.Back)
+		tween(windowScale, Config.Anim.Slide, { Scale = scale }, Enum.EasingStyle.Back)
 	else
 		windowRest = window.Position
-		tween(window, Config.Anim.Fast, { Position = windowRest + slide }, nil, function()
+		tween(window, Config.Anim.Fast, { Position = windowRest + slide }, Enum.EasingStyle.Quad, function()
 			if mine == windowAnim then
 				window.Visible = false
 				window.Position = windowRest
+				windowScale.Scale = scale
 			end
 		end)
+		tween(windowScale, Config.Anim.Fast, { Scale = math.max(scale * 0.88, 0.2) }, Enum.EasingStyle.Quad)
 	end
 end
 
@@ -5466,11 +5576,21 @@ local function applyLayout()
 	local vp = viewportSize()
 	scale = Pure.fitScale(vp.X, vp.Y, Config.Window.Width, Config.Window.Height,
 		Config.Window.MinScale, Config.Window.MaxScale)
-	windowScale.Scale = scale
-	pickerScale.Scale = scale
-	itemFloatingScale.Scale = scale
-	pinQuickScale.Scale = scale
-	deletePinScale.Scale = scale
+	if window.Visible then
+		windowScale.Scale = scale
+	end
+	if picker.Visible then
+		pickerScale.Scale = scale
+	end
+	if itemFloating.Visible then
+		itemFloatingScale.Scale = scale
+	end
+	if pinQuickModal.Visible then
+		pinQuickScale.Scale = scale
+	end
+	if deletePinModal.Visible then
+		deletePinScale.Scale = scale
+	end
 	reclamp(window, windowWidth())
 	reclamp(picker, pickerWidth())
 	reclamp(itemFloating, itemPickerWidth())
@@ -5495,6 +5615,7 @@ local function bindCamera()
 end
 
 placeCentered(window, windowWidth(), Config.Window.Height * scale)
+windowRest = window.Position
 placeCentered(picker, pickerWidth(), Config.Picker.Height * scale)
 placeCentered(itemFloating, itemPickerWidth(), Config.ItemPicker.Height * scale)
 placeCentered(pinQuickModal, 270 * scale, 238 * scale)
