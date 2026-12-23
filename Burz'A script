@@ -4969,511 +4969,533 @@ end
 local KNOB_OFF = UDim2.new(0, 12, 0.5, 0)
 local KNOB_ON = UDim2.new(1, -12, 0.5, 0)
 
+local function buildSectionHeaderRow(feature, order)
+	local secLabel = new("TextLabel", {
+		Name = "Section_" .. feature.id,
+		LayoutOrder = order * 10 - 1,
+		Size = UDim2.new(1, -6, 0, 20),
+		BackgroundTransparency = 1,
+		Text = feature.sectionHeader,
+		TextColor3 = Palette.AccentLight,
+		Font = Enum.Font.GothamBlack,
+		TextSize = 13,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Visible = false,
+		ZIndex = 2,
+	}, list)
+	return {
+		frame = secLabel,
+		category = feature.category,
+		haystack = feature.sectionHeader .. " " .. feature.name,
+	}
+end
+
+local function buildAutoSwitchRow(feature, rowLayoutOrder)
+	local block = new("Frame", {
+		Name = "Row_" .. feature.id,
+		LayoutOrder = rowLayoutOrder,
+		Size = UDim2.new(1, -6, 0, 56),
+		BackgroundTransparency = 1,
+		Visible = false,
+		ZIndex = 2,
+	}, list)
+
+	new("TextLabel", {
+		Name = "Label",
+		Position = UDim2.fromOffset(0, 0),
+		Size = UDim2.new(0.32, 0, 0, 24),
+		BackgroundTransparency = 1,
+		Text = feature.name,
+		TextColor3 = Palette.Text,
+		Font = Enum.Font.GothamMedium,
+		TextSize = 14,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		ZIndex = 2,
+	}, block)
+
+	autoSwitchRowRefs.selectedLabel = new("TextLabel", {
+		Name = "SelectedItemsLabel",
+		Position = UDim2.new(0.33, 0, 0, 0),
+		Size = UDim2.new(0.27, 0, 0, 24),
+		BackgroundTransparency = 1,
+		Text = "pilih item mu (0/6)",
+		TextColor3 = Palette.HintText,
+		Font = Enum.Font.GothamMedium,
+		TextSize = 11,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		ZIndex = 2,
+	}, block)
+
+	local viewAllBtn = new("TextButton", {
+		Name = "ViewAllItems",
+		Position = UDim2.new(0.61, 0, 0, 1),
+		Size = UDim2.new(0.39, 0, 0, 22),
+		BackgroundColor3 = Palette.Accent,
+		BorderSizePixel = 0,
+		AutoButtonColor = false,
+		Text = "view all your item*",
+		TextColor3 = Palette.Text,
+		Font = Enum.Font.GothamBold,
+		TextSize = 11,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		ZIndex = 3,
+	}, block)
+	new("UICorner", { CornerRadius = UDim.new(0, 6) }, viewAllBtn)
+	attachPress(viewAllBtn)
+	track(viewAllBtn.Activated:Connect(toggleFloatingItemPicker))
+
+	local goBtn = new("TextButton", {
+		Name = "GoButton",
+		Position = UDim2.new(0.34, 0, 0, 28),
+		Size = UDim2.fromOffset(44, 24),
+		BackgroundColor3 = Palette.BtnGo,
+		BorderSizePixel = 0,
+		AutoButtonColor = false,
+		Text = "GO",
+		TextColor3 = Palette.Text,
+		Font = Enum.Font.GothamBold,
+		TextSize = 11,
+		ZIndex = 3,
+	}, block)
+	new("UICorner", { CornerRadius = UDim.new(0, 12) }, goBtn)
+	attachPress(goBtn)
+	autoSwitchRowRefs.goBtn = goBtn
+
+	local editBtn = new("TextButton", {
+		Name = "EditButton",
+		Position = UDim2.new(0.34, 52, 0, 28),
+		Size = UDim2.fromOffset(44, 24),
+		BackgroundColor3 = Palette.BtnEdit,
+		BorderSizePixel = 0,
+		AutoButtonColor = false,
+		Text = "edit",
+		TextColor3 = Palette.Text,
+		Font = Enum.Font.GothamBold,
+		TextSize = 11,
+		ZIndex = 3,
+	}, block)
+	new("UICorner", { CornerRadius = UDim.new(0, 12) }, editBtn)
+	attachPress(editBtn)
+	autoSwitchRowRefs.editBtn = editBtn
+
+	local stopBtn = new("TextButton", {
+		Name = "StopButton",
+		Position = UDim2.new(0.34, 104, 0, 28),
+		Size = UDim2.fromOffset(50, 24),
+		BackgroundColor3 = Palette.BtnStop,
+		BorderSizePixel = 0,
+		AutoButtonColor = false,
+		Text = "STOP",
+		TextColor3 = Palette.Text,
+		Font = Enum.Font.GothamBold,
+		TextSize = 11,
+		ZIndex = 3,
+	}, block)
+	new("UICorner", { CornerRadius = UDim.new(0, 12) }, stopBtn)
+	attachPress(stopBtn)
+	autoSwitchRowRefs.stopBtn = stopBtn
+
+	track(goBtn.Activated:Connect(function()
+		feature.enabled = true
+		startAutoSwitchCycle()
+	end))
+	track(editBtn.Activated:Connect(function()
+		pauseAutoSwitchForEdit()
+	end))
+	track(stopBtn.Activated:Connect(function()
+		feature.enabled = false
+		stopAutoSwitchCycle()
+	end))
+
+	feature.ui = {
+		setOn = function(on)
+			if not on then
+				ItemState.running = false
+				ItemState.paused = false
+				syncAutoSwitchButtons()
+			end
+		end,
+	}
+
+	return {
+		frame = block,
+		category = feature.category,
+		haystack = feature.name .. " " .. feature.keywords .. " pilih item mu view all your item go stop edit",
+	}
+end
+
+local function buildAutoMoveSlotItem(container, slotIndex, btns, strokes, delBtns)
+	local btn = new("TextButton", {
+		Name = "AMSlot_" .. slotIndex,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new((slotIndex - 0.5) / Config.AutoMove.MaxSlots, 0, 0.5, 0),
+		Size = UDim2.fromOffset(50, 50),
+		BackgroundColor3 = Palette.RecYellow,
+		BackgroundTransparency = 0.85,
+		BorderSizePixel = 0,
+		AutoButtonColor = false,
+		Text = tostring(slotIndex),
+		TextColor3 = Palette.Window,
+		TextTransparency = 0.6,
+		Font = Enum.Font.GothamBlack,
+		TextSize = 18,
+		ZIndex = 3,
+	}, container)
+	new("UICorner", { CornerRadius = UDim.new(0.5, 0) }, btn)
+	strokes[slotIndex] = new("UIStroke", { Color = Palette.RecGreen, Thickness = 3, Transparency = 1 }, btn)
+	attachPress(btn)
+	track(btn.Activated:Connect(function()
+		playAutoMoveSlot(slotIndex)
+	end))
+	btns[slotIndex] = btn
+
+	local del = new("TextButton", {
+		Name = "AMDel_" .. slotIndex,
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, 2, 0, -2),
+		Size = UDim2.fromOffset(18, 18),
+		BackgroundColor3 = Palette.RecRed,
+		BorderSizePixel = 0,
+		AutoButtonColor = false,
+		Text = "×",
+		TextColor3 = Palette.Text,
+		Font = Enum.Font.GothamBlack,
+		TextSize = 12,
+		Visible = false,
+		ZIndex = 4,
+	}, btn)
+	new("UICorner", { CornerRadius = UDim.new(0.5, 0) }, del)
+	attachPress(del)
+	track(del.Activated:Connect(function()
+		if AutoMove.playingSlot == slotIndex then
+			stopAutoMovePlayback()
+		end
+		AutoMove.slots[slotIndex] = nil
+		if AutoMove.onUiSync then
+			AutoMove.onUiSync()
+		end
+		notify("Auto Move", "Rekaman slot " .. slotIndex .. " dihapus")
+	end))
+	delBtns[slotIndex] = del
+end
+
+local function buildAutoMoveRow(feature, rowLayoutOrder)
+	local block = new("Frame", {
+		Name = "Row_" .. feature.id,
+		LayoutOrder = rowLayoutOrder,
+		Size = UDim2.new(1, -6, 0, 96),
+		BackgroundTransparency = 1,
+		Visible = false,
+		ZIndex = 2,
+	}, list)
+
+	new("TextLabel", {
+		Position = UDim2.fromOffset(0, 0),
+		Size = UDim2.new(0.38, 0, 0, 20),
+		BackgroundTransparency = 1,
+		Text = "auto move",
+		TextColor3 = Palette.Text,
+		Font = Enum.Font.GothamMedium,
+		TextSize = 14,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		ZIndex = 2,
+	}, block)
+
+	new("TextLabel", {
+		Position = UDim2.new(0.38, 0, 0, 0),
+		Size = UDim2.new(0.28, 0, 0, 20),
+		BackgroundTransparency = 1,
+		Text = "maks 3*",
+		TextColor3 = Palette.HintText,
+		Font = Enum.Font.GothamMedium,
+		TextSize = 12,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		ZIndex = 2,
+	}, block)
+
+	local slotContainer = new("Frame", {
+		Position = UDim2.fromOffset(0, 22),
+		Size = UDim2.new(0.56, 0, 0, 66),
+		BackgroundColor3 = Palette.PinBox,
+		BackgroundTransparency = 0.25,
+		BorderSizePixel = 0,
+		ZIndex = 2,
+	}, block)
+	new("UICorner", { CornerRadius = UDim.new(0, 8) }, slotContainer)
+	new("UIStroke", { Color = Palette.Stroke, Thickness = 1 }, slotContainer)
+
+	local btns, strokes, delBtns = {}, {}, {}
+	for i = 1, Config.AutoMove.MaxSlots do
+		buildAutoMoveSlotItem(slotContainer, i, btns, strokes, delBtns)
+	end
+
+	AutoMove.onUiSync = function()
+		for i = 1, Config.AutoMove.MaxSlots do
+			local filled = AutoMove.slots[i] ~= nil
+			local playing = AutoMove.playingSlot == i
+			btns[i].BackgroundTransparency = filled and 0.05 or 0.82
+			btns[i].TextTransparency = filled and 0 or 0.65
+			strokes[i].Transparency = playing and 0 or 1
+			delBtns[i].Visible = filled
+		end
+	end
+
+	new("TextLabel", {
+		Position = UDim2.new(0.59, 0, 0, 22),
+		Size = UDim2.new(0.41, 0, 0, 18),
+		BackgroundTransparency = 1,
+		Text = "munculkan tombol",
+		TextColor3 = Palette.Text,
+		Font = Enum.Font.GothamMedium,
+		TextSize = 12,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		ZIndex = 2,
+	}, block)
+
+	local showBarBtn = new("TextButton", {
+		Name = "ShowRecBar",
+		Position = UDim2.new(0.59, 0, 0, 44),
+		Size = UDim2.fromOffset(36, 36),
+		BackgroundColor3 = Palette.RecGreen,
+		BorderSizePixel = 0,
+		AutoButtonColor = false,
+		Text = "●",
+		TextColor3 = Palette.Window,
+		Font = Enum.Font.GothamBlack,
+		TextSize = 18,
+		ZIndex = 3,
+	}, block)
+	new("UICorner", { CornerRadius = UDim.new(0.5, 0) }, showBarBtn)
+	new("UIStroke", { Color = Palette.Text, Thickness = 1.5, Transparency = 0.5 }, showBarBtn)
+	attachPress(showBarBtn)
+	track(showBarBtn.Activated:Connect(function()
+		autoMoveBar.Visible = not autoMoveBar.Visible
+	end))
+
+	return {
+		frame = block,
+		category = feature.category,
+		haystack = feature.name .. " " .. feature.keywords .. " munculkan tombol maks 3",
+	}
+end
+
+local function buildDeletePinRow(feature, rowLayoutOrder)
+	local block = new("Frame", {
+		Name = "Row_" .. feature.id,
+		LayoutOrder = rowLayoutOrder,
+		Size = UDim2.new(1, -6, 0, Config.Window.RowHeight + 4),
+		BackgroundTransparency = 1,
+		Visible = false,
+		ZIndex = 2,
+	}, list)
+
+	new("TextLabel", {
+		Size = UDim2.fromOffset(82, Config.Window.RowHeight + 4),
+		BackgroundTransparency = 1,
+		Text = "hapus pin",
+		TextColor3 = Palette.Text,
+		Font = Enum.Font.GothamMedium,
+		TextSize = 15,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		ZIndex = 2,
+	}, block)
+
+	local openDelBtn = new("TextButton", {
+		Name = "OpenDeletePin",
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 88, 0.5, 0),
+		Size = UDim2.fromOffset(64, 24),
+		BackgroundColor3 = Palette.Accent,
+		BorderSizePixel = 0,
+		AutoButtonColor = false,
+		Text = string.format("%d/%d", PinStore.count(), Config.Pins.Max),
+		TextColor3 = Palette.Text,
+		Font = Enum.Font.GothamBold,
+		TextSize = 13,
+		ZIndex = 3,
+	}, block)
+	new("UICorner", { CornerRadius = UDim.new(0, 6) }, openDelBtn)
+	attachPress(openDelBtn)
+	deletePinCountLabel = openDelBtn
+
+	track(openDelBtn.Activated:Connect(function()
+		local nextVisible = not deletePinModal.Visible
+		if nextVisible then
+			refreshDeletePinModal()
+		end
+		animatePanelVisibility(deletePinModal, deletePinScale, nextVisible, deletePinToken, function()
+			return scale
+		end)
+	end))
+
+	return {
+		frame = block,
+		category = feature.category,
+		haystack = feature.name .. " " .. feature.keywords,
+	}
+end
+
+local function buildStandardFeatureRow(feature, rowLayoutOrder)
+	local isAction = feature.actionLabel ~= nil
+	local frame = new("Frame", {
+		Name = "Row_" .. feature.id,
+		LayoutOrder = rowLayoutOrder,
+		Size = UDim2.new(1, -6, 0, Config.Window.RowHeight),
+		BackgroundTransparency = 1,
+		Visible = false,
+		ZIndex = 2,
+	}, list)
+	new("TextLabel", {
+		Name = "Label",
+		Size = UDim2.new(1, -(60 + (feature.input and 74 or 0)), 1, 0),
+		BackgroundTransparency = 1,
+		Text = feature.name,
+		TextColor3 = Palette.Text,
+		Font = Enum.Font.GothamMedium,
+		TextSize = 15,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		ZIndex = 2,
+	}, frame)
+
+	local toggle = new("TextButton", {
+		Name = "Toggle",
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.new(1, -28, 0.5, 0),
+		Size = UDim2.fromOffset(52, 24),
+		BackgroundColor3 = isAction and Palette.Accent or Palette.SwitchOff,
+		BorderSizePixel = 0,
+		AutoButtonColor = false,
+		Text = "",
+		ZIndex = 2,
+	}, frame)
+	new("UICorner", { CornerRadius = UDim.new(0.5, 0) }, toggle)
+
+	if isAction then
+		new("TextLabel", {
+			Name = "ActionText",
+			Size = UDim2.fromScale(1, 1),
+			BackgroundTransparency = 1,
+			Text = feature.actionLabel,
+			TextColor3 = Palette.Text,
+			Font = Enum.Font.GothamBold,
+			TextSize = 12,
+			TextXAlignment = Enum.TextXAlignment.Center,
+			ZIndex = 3,
+		}, toggle)
+		attachPress(toggle)
+		feature.ui = {
+			setOn = function(on)
+				if on then
+					tween(toggle, Config.Anim.Press, { BackgroundColor3 = Palette.AccentLight }, nil, function()
+						tween(toggle, Config.Anim.Slide, { BackgroundColor3 = Palette.Accent })
+					end)
+				end
+			end,
+		}
+	else
+		attachPress(toggle, 0.95)
+		local stateLabel = new("TextLabel", {
+			Name = "StateText",
+			Position = UDim2.fromOffset(5, 0),
+			Size = UDim2.new(1, -10, 1, 0),
+			BackgroundTransparency = 1,
+			Text = "OFF",
+			TextColor3 = Palette.Text,
+			Font = Enum.Font.GothamBold,
+			TextSize = 10,
+			TextXAlignment = Enum.TextXAlignment.Right,
+			ZIndex = 3,
+		}, toggle)
+
+		local knob = new("Frame", {
+			Name = "Knob",
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = KNOB_OFF,
+			Size = UDim2.fromOffset(18, 18),
+			BackgroundColor3 = Palette.Knob,
+			BorderSizePixel = 0,
+			ZIndex = 4,
+		}, toggle)
+		new("UICorner", { CornerRadius = UDim.new(0.5, 0) }, knob)
+
+		local function squash(wide)
+			tween(knob, Config.Anim.Press, { Size = UDim2.fromOffset(wide and 22 or 18, 18) })
+		end
+		track(toggle.InputBegan:Connect(function(input)
+			local inputType = input.UserInputType
+			if inputType == Enum.UserInputType.MouseButton1 or inputType == Enum.UserInputType.Touch then
+				squash(true)
+			end
+		end))
+		track(toggle.InputEnded:Connect(function()
+			squash(false)
+		end))
+		track(toggle.MouseLeave:Connect(function()
+			squash(false)
+		end))
+		feature.ui = {
+			setOn = function(on)
+				stateLabel.Text = on and "ON" or "OFF"
+				stateLabel.TextXAlignment = on and Enum.TextXAlignment.Left or Enum.TextXAlignment.Right
+				tween(toggle, Config.Anim.Fast, { BackgroundColor3 = on and Palette.Accent or Palette.SwitchOff })
+				tween(knob, Config.Anim.Fast, { Position = on and KNOB_ON or KNOB_OFF }, Enum.EasingStyle.Back)
+			end,
+		}
+	end
+	track(toggle.Activated:Connect(function()
+		Manager.set(feature.id, not feature.enabled)
+	end))
+
+	if feature.input then
+		local box = new("TextBox", {
+			Name = "Input",
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -62, 0.5, 0),
+			Size = UDim2.fromOffset(64, 22),
+			BackgroundColor3 = Palette.InputBg,
+			BorderSizePixel = 0,
+			ClearTextOnFocus = false,
+			Text = "",
+			PlaceholderText = feature.input.placeholder,
+			PlaceholderColor3 = Palette.InputPlaceholder,
+			TextColor3 = Palette.InputText,
+			Font = Enum.Font.GothamMedium,
+			TextSize = 13,
+			ZIndex = 2,
+		}, frame)
+		new("UICorner", { CornerRadius = UDim.new(0, 6) }, box)
+		feature.input.read = function()
+			return box.Text
+		end
+		track(box.FocusLost:Connect(function()
+			box.Text = feature.input.commit(box.Text)
+		end))
+	end
+
+	return {
+		frame = frame,
+		category = feature.category,
+		haystack = feature.name .. " " .. feature.keywords,
+	}
+end
+
 for order, feature in ipairs(Manager.features) do
 	if feature.sectionHeader then
-		local secLabel = new("TextLabel", {
-			Name = "Section_" .. feature.id,
-			LayoutOrder = order * 10 - 1,
-			Size = UDim2.new(1, -6, 0, 20),
-			BackgroundTransparency = 1,
-			Text = feature.sectionHeader,
-			TextColor3 = Palette.AccentLight,
-			Font = Enum.Font.GothamBlack,
-			TextSize = 13,
-			TextXAlignment = Enum.TextXAlignment.Left,
-			Visible = false,
-			ZIndex = 2,
-		}, list)
-		table.insert(rows, {
-			frame = secLabel,
-			category = feature.category,
-			haystack = feature.sectionHeader .. " " .. feature.name,
-		})
+		table.insert(rows, buildSectionHeaderRow(feature, order))
 	end
 
 	local rowLayoutOrder = order * 10
 	if feature.customWidget == "auto_switch_block" then
-		local blockHeight = 56
-		local block = new("Frame", {
-			Name = "Row_" .. feature.id,
-			LayoutOrder = rowLayoutOrder,
-			Size = UDim2.new(1, -6, 0, blockHeight),
-			BackgroundTransparency = 1,
-			Visible = false,
-			ZIndex = 2,
-		}, list)
-
-		new("TextLabel", {
-			Name = "Label",
-			Position = UDim2.fromOffset(0, 0),
-			Size = UDim2.new(0.32, 0, 0, 24),
-			BackgroundTransparency = 1,
-			Text = feature.name,
-			TextColor3 = Palette.Text,
-			Font = Enum.Font.GothamMedium,
-			TextSize = 14,
-			TextXAlignment = Enum.TextXAlignment.Left,
-			TextTruncate = Enum.TextTruncate.AtEnd,
-			ZIndex = 2,
-		}, block)
-
-		local selectedLabel = new("TextLabel", {
-			Name = "SelectedItemsLabel",
-			Position = UDim2.new(0.33, 0, 0, 0),
-			Size = UDim2.new(0.27, 0, 0, 24),
-			BackgroundTransparency = 1,
-			Text = "pilih item mu (0/6)",
-			TextColor3 = Palette.HintText,
-			Font = Enum.Font.GothamMedium,
-			TextSize = 11,
-			TextXAlignment = Enum.TextXAlignment.Center,
-			TextTruncate = Enum.TextTruncate.AtEnd,
-			ZIndex = 2,
-		}, block)
-		autoSwitchRowRefs.selectedLabel = selectedLabel
-
-		local viewAllBtn = new("TextButton", {
-			Name = "ViewAllItems",
-			Position = UDim2.new(0.61, 0, 0, 1),
-			Size = UDim2.new(0.39, 0, 0, 22),
-			BackgroundColor3 = Palette.Accent,
-			BorderSizePixel = 0,
-			AutoButtonColor = false,
-			Text = "view all your item*",
-			TextColor3 = Palette.Text,
-			Font = Enum.Font.GothamBold,
-			TextSize = 11,
-			TextTruncate = Enum.TextTruncate.AtEnd,
-			ZIndex = 3,
-		}, block)
-		new("UICorner", { CornerRadius = UDim.new(0, 6) }, viewAllBtn)
-		attachPress(viewAllBtn)
-		track(viewAllBtn.Activated:Connect(toggleFloatingItemPicker))
-
-		local goBtn = new("TextButton", {
-			Name = "GoButton",
-			Position = UDim2.new(0.34, 0, 0, 28),
-			Size = UDim2.fromOffset(44, 24),
-			BackgroundColor3 = Palette.BtnGo,
-			BorderSizePixel = 0,
-			AutoButtonColor = false,
-			Text = "GO",
-			TextColor3 = Palette.Text,
-			Font = Enum.Font.GothamBold,
-			TextSize = 11,
-			ZIndex = 3,
-		}, block)
-		new("UICorner", { CornerRadius = UDim.new(0, 12) }, goBtn)
-		attachPress(goBtn)
-		autoSwitchRowRefs.goBtn = goBtn
-
-		local editBtn = new("TextButton", {
-			Name = "EditButton",
-			Position = UDim2.new(0.34, 52, 0, 28),
-			Size = UDim2.fromOffset(44, 24),
-			BackgroundColor3 = Palette.BtnEdit,
-			BorderSizePixel = 0,
-			AutoButtonColor = false,
-			Text = "edit",
-			TextColor3 = Palette.Text,
-			Font = Enum.Font.GothamBold,
-			TextSize = 11,
-			ZIndex = 3,
-		}, block)
-		new("UICorner", { CornerRadius = UDim.new(0, 12) }, editBtn)
-		attachPress(editBtn)
-		autoSwitchRowRefs.editBtn = editBtn
-
-		local stopBtn = new("TextButton", {
-			Name = "StopButton",
-			Position = UDim2.new(0.34, 104, 0, 28),
-			Size = UDim2.fromOffset(50, 24),
-			BackgroundColor3 = Palette.BtnStop,
-			BorderSizePixel = 0,
-			AutoButtonColor = false,
-			Text = "STOP",
-			TextColor3 = Palette.Text,
-			Font = Enum.Font.GothamBold,
-			TextSize = 11,
-			ZIndex = 3,
-		}, block)
-		new("UICorner", { CornerRadius = UDim.new(0, 12) }, stopBtn)
-		attachPress(stopBtn)
-		autoSwitchRowRefs.stopBtn = stopBtn
-
-		track(goBtn.Activated:Connect(function()
-			feature.enabled = true
-			startAutoSwitchCycle()
-		end))
-		track(editBtn.Activated:Connect(function()
-			pauseAutoSwitchForEdit()
-		end))
-		track(stopBtn.Activated:Connect(function()
-			feature.enabled = false
-			stopAutoSwitchCycle()
-		end))
-
-		feature.ui = {
-			setOn = function(on)
-				if not on then
-					ItemState.running = false
-					ItemState.paused = false
-					syncAutoSwitchButtons()
-				end
-			end,
-		}
-
-		table.insert(rows, {
-			frame = block,
-			category = feature.category,
-			haystack = feature.name .. " " .. feature.keywords .. " pilih item mu view all your item go stop edit",
-		})
+		table.insert(rows, buildAutoSwitchRow(feature, rowLayoutOrder))
 	elseif feature.customWidget == "auto_move_block" then
-		local block = new("Frame", {
-			Name = "Row_" .. feature.id,
-			LayoutOrder = rowLayoutOrder,
-			Size = UDim2.new(1, -6, 0, 96),
-			BackgroundTransparency = 1,
-			Visible = false,
-			ZIndex = 2,
-		}, list)
-
-		new("TextLabel", {
-			Position = UDim2.fromOffset(0, 0),
-			Size = UDim2.new(0.38, 0, 0, 20),
-			BackgroundTransparency = 1,
-			Text = "auto move",
-			TextColor3 = Palette.Text,
-			Font = Enum.Font.GothamMedium,
-			TextSize = 14,
-			TextXAlignment = Enum.TextXAlignment.Left,
-			ZIndex = 2,
-		}, block)
-
-		new("TextLabel", {
-			Position = UDim2.new(0.38, 0, 0, 0),
-			Size = UDim2.new(0.28, 0, 0, 20),
-			BackgroundTransparency = 1,
-			Text = "maks 3*",
-			TextColor3 = Palette.HintText,
-			Font = Enum.Font.GothamMedium,
-			TextSize = 12,
-			TextXAlignment = Enum.TextXAlignment.Left,
-			ZIndex = 2,
-		}, block)
-
-		local slotContainer = new("Frame", {
-			Position = UDim2.fromOffset(0, 22),
-			Size = UDim2.new(0.56, 0, 0, 66),
-			BackgroundColor3 = Palette.PinBox,
-			BackgroundTransparency = 0.25,
-			BorderSizePixel = 0,
-			ZIndex = 2,
-		}, block)
-		new("UICorner", { CornerRadius = UDim.new(0, 8) }, slotContainer)
-		new("UIStroke", { Color = Palette.Stroke, Thickness = 1 }, slotContainer)
-
-		local amButtons, amStrokes, amDelButtons = {}, {}, {}
-		for i = 1, Config.AutoMove.MaxSlots do
-			local slotBtn = new("TextButton", {
-				Name = "AMSlot_" .. i,
-				AnchorPoint = Vector2.new(0.5, 0.5),
-				Position = UDim2.new((i - 0.5) / Config.AutoMove.MaxSlots, 0, 0.5, 0),
-				Size = UDim2.fromOffset(50, 50),
-				BackgroundColor3 = Palette.RecYellow,
-				BackgroundTransparency = 0.85,
-				BorderSizePixel = 0,
-				AutoButtonColor = false,
-				Text = tostring(i),
-				TextColor3 = Palette.Window,
-				TextTransparency = 0.6,
-				Font = Enum.Font.GothamBlack,
-				TextSize = 18,
-				ZIndex = 3,
-			}, slotContainer)
-			new("UICorner", { CornerRadius = UDim.new(0.5, 0) }, slotBtn)
-			amStrokes[i] = new("UIStroke", { Color = Palette.RecGreen, Thickness = 3, Transparency = 1 }, slotBtn)
-			attachPress(slotBtn)
-			track(slotBtn.Activated:Connect(function()
-				playAutoMoveSlot(i)
-			end))
-			amButtons[i] = slotBtn
-
-			local delBtn = new("TextButton", {
-				Name = "AMDel_" .. i,
-				AnchorPoint = Vector2.new(1, 0),
-				Position = UDim2.new(1, 2, 0, -2),
-				Size = UDim2.fromOffset(18, 18),
-				BackgroundColor3 = Palette.RecRed,
-				BorderSizePixel = 0,
-				AutoButtonColor = false,
-				Text = "×",
-				TextColor3 = Palette.Text,
-				Font = Enum.Font.GothamBlack,
-				TextSize = 12,
-				Visible = false,
-				ZIndex = 4,
-			}, slotBtn)
-			new("UICorner", { CornerRadius = UDim.new(0.5, 0) }, delBtn)
-			attachPress(delBtn)
-			track(delBtn.Activated:Connect(function()
-				if AutoMove.playingSlot == i then
-					stopAutoMovePlayback()
-				end
-				AutoMove.slots[i] = nil
-				if AutoMove.onUiSync then
-					AutoMove.onUiSync()
-				end
-				notify("Auto Move", "Rekaman slot " .. i .. " dihapus")
-			end))
-			amDelButtons[i] = delBtn
-		end
-
-		AutoMove.onUiSync = function()
-			for i = 1, Config.AutoMove.MaxSlots do
-				local filled = AutoMove.slots[i] ~= nil
-				local playing = AutoMove.playingSlot == i
-				amButtons[i].BackgroundTransparency = filled and 0.05 or 0.82
-				amButtons[i].TextTransparency = filled and 0 or 0.65
-				amStrokes[i].Transparency = playing and 0 or 1
-				amDelButtons[i].Visible = filled
-			end
-		end
-
-		new("TextLabel", {
-			Position = UDim2.new(0.59, 0, 0, 22),
-			Size = UDim2.new(0.41, 0, 0, 18),
-			BackgroundTransparency = 1,
-			Text = "munculkan tombol",
-			TextColor3 = Palette.Text,
-			Font = Enum.Font.GothamMedium,
-			TextSize = 12,
-			TextXAlignment = Enum.TextXAlignment.Left,
-			ZIndex = 2,
-		}, block)
-
-		local showBarBtn = new("TextButton", {
-			Name = "ShowRecBar",
-			Position = UDim2.new(0.59, 0, 0, 44),
-			Size = UDim2.fromOffset(36, 36),
-			BackgroundColor3 = Palette.RecGreen,
-			BorderSizePixel = 0,
-			AutoButtonColor = false,
-			Text = "●",
-			TextColor3 = Palette.Window,
-			Font = Enum.Font.GothamBlack,
-			TextSize = 18,
-			ZIndex = 3,
-		}, block)
-		new("UICorner", { CornerRadius = UDim.new(0.5, 0) }, showBarBtn)
-		new("UIStroke", { Color = Palette.Text, Thickness = 1.5, Transparency = 0.5 }, showBarBtn)
-		attachPress(showBarBtn)
-		track(showBarBtn.Activated:Connect(function()
-			autoMoveBar.Visible = not autoMoveBar.Visible
-		end))
-
-		table.insert(rows, {
-			frame = block,
-			category = feature.category,
-			haystack = feature.name .. " " .. feature.keywords .. " munculkan tombol maks 3",
-		})
+		table.insert(rows, buildAutoMoveRow(feature, rowLayoutOrder))
 	elseif feature.customWidget == "hapus_pin_block" then
-		local block = new("Frame", {
-			Name = "Row_" .. feature.id,
-			LayoutOrder = rowLayoutOrder,
-			Size = UDim2.new(1, -6, 0, Config.Window.RowHeight + 4),
-			BackgroundTransparency = 1,
-			Visible = false,
-			ZIndex = 2,
-		}, list)
-
-		new("TextLabel", {
-			Size = UDim2.fromOffset(82, Config.Window.RowHeight + 4),
-			BackgroundTransparency = 1,
-			Text = "hapus pin",
-			TextColor3 = Palette.Text,
-			Font = Enum.Font.GothamMedium,
-			TextSize = 15,
-			TextXAlignment = Enum.TextXAlignment.Left,
-			ZIndex = 2,
-		}, block)
-
-		local openDelBtn = new("TextButton", {
-			Name = "OpenDeletePin",
-			AnchorPoint = Vector2.new(0, 0.5),
-			Position = UDim2.new(0, 88, 0.5, 0),
-			Size = UDim2.fromOffset(64, 24),
-			BackgroundColor3 = Palette.Accent,
-			BorderSizePixel = 0,
-			AutoButtonColor = false,
-			Text = string.format("%d/%d", PinStore.count(), Config.Pins.Max),
-			TextColor3 = Palette.Text,
-			Font = Enum.Font.GothamBold,
-			TextSize = 13,
-			ZIndex = 3,
-		}, block)
-		new("UICorner", { CornerRadius = UDim.new(0, 6) }, openDelBtn)
-		attachPress(openDelBtn)
-		deletePinCountLabel = openDelBtn
-
-		track(openDelBtn.Activated:Connect(function()
-			local nextVisible = not deletePinModal.Visible
-			if nextVisible then
-				refreshDeletePinModal()
-			end
-			animatePanelVisibility(deletePinModal, deletePinScale, nextVisible, deletePinToken, function()
-				return scale
-			end)
-		end))
-
-		table.insert(rows, {
-			frame = block,
-			category = feature.category,
-			haystack = feature.name .. " " .. feature.keywords,
-		})
+		table.insert(rows, buildDeletePinRow(feature, rowLayoutOrder))
 	else
-		local isAction = feature.actionLabel ~= nil
-		local frame = new("Frame", {
-			Name = "Row_" .. feature.id,
-			LayoutOrder = rowLayoutOrder,
-			Size = UDim2.new(1, -6, 0, Config.Window.RowHeight),
-			BackgroundTransparency = 1,
-			Visible = false,
-			ZIndex = 2,
-		}, list)
-		new("TextLabel", {
-			Name = "Label",
-			Size = UDim2.new(1, -(60 + (feature.input and 74 or 0)), 1, 0),
-			BackgroundTransparency = 1,
-			Text = feature.name,
-			TextColor3 = Palette.Text,
-			Font = Enum.Font.GothamMedium,
-			TextSize = 15,
-			TextXAlignment = Enum.TextXAlignment.Left,
-			TextTruncate = Enum.TextTruncate.AtEnd,
-			ZIndex = 2,
-		}, frame)
-
-		local toggle = new("TextButton", {
-			Name = "Toggle",
-			AnchorPoint = Vector2.new(0.5, 0.5),
-			Position = UDim2.new(1, -28, 0.5, 0),
-			Size = UDim2.fromOffset(52, 24),
-			BackgroundColor3 = isAction and Palette.Accent or Palette.SwitchOff,
-			BorderSizePixel = 0,
-			AutoButtonColor = false,
-			Text = "",
-			ZIndex = 2,
-		}, frame)
-		new("UICorner", { CornerRadius = UDim.new(0.5, 0) }, toggle)
-
-		if isAction then
-			new("TextLabel", {
-				Name = "ActionText",
-				Size = UDim2.fromScale(1, 1),
-				BackgroundTransparency = 1,
-				Text = feature.actionLabel,
-				TextColor3 = Palette.Text,
-				Font = Enum.Font.GothamBold,
-				TextSize = 12,
-				TextXAlignment = Enum.TextXAlignment.Center,
-				ZIndex = 3,
-			}, toggle)
-			attachPress(toggle)
-			feature.ui = {
-				setOn = function(on)
-					if on then
-						tween(toggle, Config.Anim.Press, { BackgroundColor3 = Palette.AccentLight }, nil, function()
-							tween(toggle, Config.Anim.Slide, { BackgroundColor3 = Palette.Accent })
-						end)
-					end
-				end,
-			}
-		else
-			attachPress(toggle, 0.95)
-			local stateLabel = new("TextLabel", {
-				Name = "StateText",
-				Position = UDim2.fromOffset(5, 0),
-				Size = UDim2.new(1, -10, 1, 0),
-				BackgroundTransparency = 1,
-				Text = "OFF",
-				TextColor3 = Palette.Text,
-				Font = Enum.Font.GothamBold,
-				TextSize = 10,
-				TextXAlignment = Enum.TextXAlignment.Right,
-				ZIndex = 3,
-			}, toggle)
-
-			local knob = new("Frame", {
-				Name = "Knob",
-				AnchorPoint = Vector2.new(0.5, 0.5),
-				Position = KNOB_OFF,
-				Size = UDim2.fromOffset(18, 18),
-				BackgroundColor3 = Palette.Knob,
-				BorderSizePixel = 0,
-				ZIndex = 4,
-			}, toggle)
-			new("UICorner", { CornerRadius = UDim.new(0.5, 0) }, knob)
-
-			local function squash(wide)
-				tween(knob, Config.Anim.Press, { Size = UDim2.fromOffset(wide and 22 or 18, 18) })
-			end
-			track(toggle.InputBegan:Connect(function(input)
-				local inputType = input.UserInputType
-				if inputType == Enum.UserInputType.MouseButton1 or inputType == Enum.UserInputType.Touch then
-					squash(true)
-				end
-			end))
-			track(toggle.InputEnded:Connect(function()
-				squash(false)
-			end))
-			track(toggle.MouseLeave:Connect(function()
-				squash(false)
-			end))
-			feature.ui = {
-				setOn = function(on)
-					stateLabel.Text = on and "ON" or "OFF"
-					stateLabel.TextXAlignment = on and Enum.TextXAlignment.Left or Enum.TextXAlignment.Right
-					tween(toggle, Config.Anim.Fast, { BackgroundColor3 = on and Palette.Accent or Palette.SwitchOff })
-					tween(knob, Config.Anim.Fast, { Position = on and KNOB_ON or KNOB_OFF }, Enum.EasingStyle.Back)
-				end,
-			}
-		end
-		track(toggle.Activated:Connect(function()
-			Manager.set(feature.id, not feature.enabled)
-		end))
-
-		if feature.input then
-			local box = new("TextBox", {
-				Name = "Input",
-				AnchorPoint = Vector2.new(1, 0.5),
-				Position = UDim2.new(1, -62, 0.5, 0),
-				Size = UDim2.fromOffset(64, 22),
-				BackgroundColor3 = Palette.InputBg,
-				BorderSizePixel = 0,
-				ClearTextOnFocus = false,
-				Text = "",
-				PlaceholderText = feature.input.placeholder,
-				PlaceholderColor3 = Palette.InputPlaceholder,
-				TextColor3 = Palette.InputText,
-				Font = Enum.Font.GothamMedium,
-				TextSize = 13,
-				ZIndex = 2,
-			}, frame)
-			new("UICorner", { CornerRadius = UDim.new(0, 6) }, box)
-			feature.input.read = function()
-				return box.Text
-			end
-			track(box.FocusLost:Connect(function()
-				box.Text = feature.input.commit(box.Text)
-			end))
-		end
-
-		table.insert(rows, {
-			frame = frame,
-			category = feature.category,
-			haystack = feature.name .. " " .. feature.keywords,
-		})
+		table.insert(rows, buildStandardFeatureRow(feature, rowLayoutOrder))
 	end
 end
 
