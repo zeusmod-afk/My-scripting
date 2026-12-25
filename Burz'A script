@@ -3450,7 +3450,7 @@ local function makeFlyV2Feature()
 		category = "gear",
 		group = "movement",
 		name = "fly V2",
-		keywords = "fly v2 terbang animasi flight noclip kecepatan",
+		keywords = "fly v2 terbang animasi flight noclip wallhack kecepatan superman",
 	}
 	local slot = makeSessionSlot()
 
@@ -3541,6 +3541,21 @@ local function makeFlyV2Feature()
 		local mass = math.max(root.AssemblyMass, 1)
 		local flyLook = horizontalAxes(root.CFrame)
 		local vel = Vector3.zero
+		local elapsed = 0
+		local collide = {}
+
+		local function applyWallhack()
+			for _, part in ipairs(character:GetDescendants()) do
+				if part:IsA("BasePart") and part ~= root then
+					if collide[part] == nil then
+						collide[part] = part.CanCollide
+					end
+					if part.CanCollide then
+						part.CanCollide = false
+					end
+				end
+			end
+		end
 
 		local att = new("Attachment", { Name = "BurzaFlyV2Attachment" }, root)
 		local lv = new("LinearVelocity", {
@@ -3556,7 +3571,7 @@ local function makeFlyV2Feature()
 			Name = "BurzaFlyV2Align",
 			Mode = Enum.OrientationAlignmentMode.OneAttachment,
 			Attachment0 = att,
-			Responsiveness = 20,
+			Responsiveness = 22,
 			MaxTorque = math.clamp(mass * 1200, 25000, 120000),
 			RigidityEnabled = false,
 			CFrame = CFrame.lookAt(Vector3.zero, flyLook, Vector3.new(0, 1, 0)),
@@ -3566,6 +3581,14 @@ local function makeFlyV2Feature()
 			if lv and lv.Parent then pcall(function() lv:Destroy() end) end
 			if ao and ao.Parent then pcall(function() ao:Destroy() end) end
 			if att and att.Parent then pcall(function() att:Destroy() end) end
+		end
+
+		local function restoreCollisions()
+			for part, value in pairs(collide) do
+				if part and part.Parent then
+					part.CanCollide = value
+				end
+			end
 		end
 
 		local function step(dt)
@@ -3581,10 +3604,12 @@ local function makeFlyV2Feature()
 				return
 			end
 
+			elapsed = elapsed + dt
 			local cf = camera.CFrame
 			local fL, fR = horizontalAxes(cf)
 			local mv = currentHumanoid.MoveDirection
-			local dir = cf.LookVector * mv:Dot(fL) + cf.RightVector * mv:Dot(fR)
+			local forwardAmt = mv:Dot(fL)
+			local dir = cf.LookVector * forwardAmt + cf.RightVector * mv:Dot(fR)
 			local moving = dir.Magnitude > 0.05
 			if moving then
 				dir = dir.Unit
@@ -3593,7 +3618,20 @@ local function makeFlyV2Feature()
 			end
 
 			local targetSpeed = math.min(flyV2Speed or Config.Fly.DefaultSpeed, Config.Speed.Max)
-			vel = vel:Lerp(dir * targetSpeed, math.clamp(dt * 12, 0, 1))
+			local bobY, pitch = Pure.flyAnimationOffset(
+				elapsed,
+				moving and math.clamp(forwardAmt + 0.65, -1, 1) or 0,
+				targetSpeed,
+				Config.Fly.BobAmplitude * 0.45,
+				Config.Fly.BobFrequency,
+				Config.Fly.PitchMaxRad
+			)
+
+			local desiredVel = moving and (dir * targetSpeed + Vector3.new(0, bobY * 6, 0)) or Vector3.zero
+			vel = vel:Lerp(desiredVel, math.clamp(dt * 12, 0, 1))
+			if vel.Y < -20 then
+				vel = Vector3.new(vel.X, -20, vel.Z)
+			end
 			lv.VectorVelocity = vel
 
 			if moving then
@@ -3601,22 +3639,32 @@ local function makeFlyV2Feature()
 				if hL.Magnitude > 0.05 then
 					flyLook = hL.Unit
 				end
-				local up = math.abs(dir.Y) > 0.96
-					and (math.abs(dir:Dot(cf.UpVector)) < 0.9 and cf.UpVector or fL)
-					or Vector3.new(0, 1, 0)
-				ao.CFrame = CFrame.lookAt(Vector3.zero, dir, up)
+				local supermanBasis = CFrame.lookAt(Vector3.zero, flyLook, Vector3.new(0, 1, 0))
+					* CFrame.Angles(-math.clamp(math.abs(pitch) * 1.6, 0.35, math.rad(72)), 0, 0)
+				ao.CFrame = supermanBasis
 			else
-				ao.CFrame = CFrame.lookAt(Vector3.zero, flyLook, Vector3.new(0, 1, 0))
+				local hoverBasis = CFrame.lookAt(Vector3.zero, flyLook, Vector3.new(0, 1, 0))
+					* CFrame.Angles(math.sin(elapsed * 2.4) * 0.06, 0, 0)
+				ao.CFrame = hoverBasis
 			end
 
+			if currentRoot.AssemblyLinearVelocity.Y < -20 then
+				currentRoot.AssemblyLinearVelocity = Vector3.new(
+					currentRoot.AssemblyLinearVelocity.X,
+					-20,
+					currentRoot.AssemblyLinearVelocity.Z
+				)
+			end
 			if currentRoot.AssemblyAngularVelocity.Magnitude > 6 then
 				currentRoot.AssemblyAngularVelocity = Vector3.zero
 			end
 		end
 
+		applyWallhack()
 		root.AssemblyAngularVelocity = Vector3.zero
 		humanoid.PlatformStand = true
 
+		active:connect(RunService.Stepped, applyWallhack)
 		active:connect(RunService.Heartbeat, function(dt)
 			local ok, err = pcall(step, dt)
 			if not ok then
@@ -3628,12 +3676,16 @@ local function makeFlyV2Feature()
 
 		active:onCleanup(function()
 			clearMovers()
+			restoreCollisions()
 			if root and root.Parent then
 				root.AssemblyAngularVelocity = Vector3.zero
 				local currentVel = root.AssemblyLinearVelocity
-				if currentVel.Magnitude > 38 then
-					root.AssemblyLinearVelocity = currentVel.Unit * 38
+				local clampedY = math.max(currentVel.Y, -12)
+				local horiz = Vector3.new(currentVel.X, 0, currentVel.Z)
+				if horiz.Magnitude > 38 then
+					horiz = horiz.Unit * 38
 				end
+				root.AssemblyLinearVelocity = Vector3.new(horiz.X, clampedY, horiz.Z)
 				local look = root.CFrame.LookVector
 				root.CFrame = CFrame.new(root.Position) * CFrame.Angles(0, math.atan2(-look.X, -look.Z), 0)
 			end
@@ -4480,7 +4532,7 @@ track(recGreenBtn.Activated:Connect(function()
 			activeRecordedKeys[input.KeyCode] = true
 		elseif input.UserInputType == Enum.UserInputType.MouseButton1 then
 			activeRecordedMouse[0] = input.Position
-		elseif input.UserInputType == Enum.UserInputType.MouseButton2 then
+		elseif input.UserInputType.MouseButton2 then
 			activeRecordedMouse[1] = input.Position
 		end
 	end)
