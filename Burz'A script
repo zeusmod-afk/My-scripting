@@ -3489,6 +3489,24 @@ local function makeFlyV2Feature()
 		end
 	end
 
+	local function horizontalAxes(cf)
+		local fL = Vector3.new(cf.LookVector.X, 0, cf.LookVector.Z)
+		local fR = Vector3.new(cf.RightVector.X, 0, cf.RightVector.Z)
+		if fL.Magnitude > 0.001 then
+			fL = fL.Unit
+		else
+			local u = Vector3.new(cf.UpVector.X, 0, cf.UpVector.Z)
+			fL = u.Magnitude > 0.001 and u.Unit or Vector3.new(0, 0, -1)
+		end
+		if fR.Magnitude > 0.001 then
+			fR = fR.Unit
+		else
+			fR = fL:Cross(Vector3.new(0, 1, 0))
+			fR = fR.Magnitude > 0.001 and fR.Unit or Vector3.new(1, 0, 0)
+		end
+		return fL, fR
+	end
+
 	function feature.start()
 		if not flyV2Speed then
 			local parsed = Pure.parseSpeed(feature.input.read(), Config.Speed.Min, Config.Speed.Max)
@@ -3510,35 +3528,44 @@ local function makeFlyV2Feature()
 
 		local active = Session.new()
 		slot.session = active
-		local collide = {}
-		local elapsed = 0
-		local anchorPos = root.Position
 
-		local animator = humanoid:FindFirstChildOfClass("Animator")
-		local savedTrackSpeeds = {}
-		if animator then
-			for _, trackObj in ipairs(animator:GetPlayingAnimationTracks()) do
-				savedTrackSpeeds[trackObj] = trackObj.Speed
-				trackObj:AdjustSpeed(0.25)
-			end
+		local animateScript = character:FindFirstChild("Animate")
+		local savedAnimateDisabled = false
+		if animateScript and animateScript:IsA("LocalScript") and not animateScript.Disabled then
+			savedAnimateDisabled = true
+			animateScript.Disabled = true
 		end
 
-		local function noclip()
-			for _, part in ipairs(character:GetDescendants()) do
-				if part:IsA("BasePart") then
-					if collide[part] == nil then
-						collide[part] = part.CanCollide
-					end
-					if part.CanCollide then
-						part.CanCollide = false
-					end
-				end
-			end
-			local curChar, _, curRoot = getParts(LocalPlayer)
-			if curChar == character and curRoot then
-				curRoot.AssemblyLinearVelocity = Vector3.zero
-				curRoot.AssemblyAngularVelocity = Vector3.zero
-			end
+		local savedAutoRotate = humanoid.AutoRotate
+		local savedPlatformStand = humanoid.PlatformStand
+		local mass = math.max(root.AssemblyMass, 1)
+		local flyLook = horizontalAxes(root.CFrame)
+		local vel = Vector3.zero
+
+		local att = new("Attachment", { Name = "BurzaFlyV2Attachment" }, root)
+		local lv = new("LinearVelocity", {
+			Name = "BurzaFlyV2Velocity",
+			Attachment0 = att,
+			RelativeTo = Enum.ActuatorRelativeTo.World,
+			VelocityConstraintMode = Enum.VelocityConstraintMode.Vector,
+			ForceLimitMode = Enum.ForceLimitMode.Magnitude,
+			MaxForce = math.clamp(mass * 1600, 30000, 180000),
+			VectorVelocity = Vector3.zero,
+		}, root)
+		local ao = new("AlignOrientation", {
+			Name = "BurzaFlyV2Align",
+			Mode = Enum.OrientationAlignmentMode.OneAttachment,
+			Attachment0 = att,
+			Responsiveness = 20,
+			MaxTorque = math.clamp(mass * 1200, 25000, 120000),
+			RigidityEnabled = false,
+			CFrame = CFrame.lookAt(Vector3.zero, flyLook, Vector3.new(0, 1, 0)),
+		}, root)
+
+		local function clearMovers()
+			if lv and lv.Parent then pcall(function() lv:Destroy() end) end
+			if ao and ao.Parent then pcall(function() ao:Destroy() end) end
+			if att and att.Parent then pcall(function() att:Destroy() end) end
 		end
 
 		local function step(dt)
@@ -3548,43 +3575,48 @@ local function makeFlyV2Feature()
 				Manager.set(feature.id, false)
 				return
 			end
-			currentHumanoid:ChangeState(Enum.HumanoidStateType.Physics)
+
 			local camera = workspace.CurrentCamera
 			if not camera then
 				return
 			end
 
-			elapsed = elapsed + dt
-			local activeSpeed = flyV2Speed or Config.Fly.DefaultSpeed
-			local cameraCFrame = camera.CFrame
-			local look, rightVector = cameraCFrame.LookVector, cameraCFrame.RightVector
-			local right, forward = readMoveInput(currentHumanoid, cameraCFrame)
-			local vx, vy, vz = Pure.flyVelocity(right, forward, look.X, look.Y, look.Z,
-				rightVector.X, rightVector.Y, rightVector.Z, activeSpeed, Config.Fly.DeadZone)
-
-			local bobY, pitch = Pure.flyAnimationOffset(elapsed, forward, activeSpeed,
-				Config.Fly.BobAmplitude, Config.Fly.BobFrequency, Config.Fly.PitchMaxRad)
-
-			anchorPos = anchorPos + Vector3.new(vx * dt, vy * dt, vz * dt)
-			currentRoot.AssemblyLinearVelocity = Vector3.zero
-			currentRoot.AssemblyAngularVelocity = Vector3.zero
-
-			local flatLook = Vector3.new(look.X, 0, look.Z)
-			local facingCFrame = currentRoot.CFrame
-			if flatLook.Magnitude > 1e-4 then
-				facingCFrame = CFrame.lookAt(anchorPos, anchorPos + flatLook.Unit)
+			local cf = camera.CFrame
+			local fL, fR = horizontalAxes(cf)
+			local mv = currentHumanoid.MoveDirection
+			local dir = cf.LookVector * mv:Dot(fL) + cf.RightVector * mv:Dot(fR)
+			local moving = dir.Magnitude > 0.05
+			if moving then
+				dir = dir.Unit
 			else
-				facingCFrame = CFrame.new(anchorPos) * currentRoot.CFrame.Rotation
+				dir = Vector3.zero
 			end
 
-			local renderPos = anchorPos + Vector3.new(0, bobY, 0)
-			local animTilt = CFrame.Angles(pitch, 0, math.sin(elapsed * Config.Fly.BobFrequency * 0.5) * math.rad(7))
-			currentRoot.CFrame = CFrame.lookAt(renderPos, renderPos + facingCFrame.LookVector) * animTilt
+			local targetSpeed = math.min(flyV2Speed or Config.Fly.DefaultSpeed, Config.Speed.Max)
+			vel = vel:Lerp(dir * targetSpeed, math.clamp(dt * 12, 0, 1))
+			lv.VectorVelocity = vel
+
+			if moving then
+				local hL = Vector3.new(dir.X, 0, dir.Z)
+				if hL.Magnitude > 0.05 then
+					flyLook = hL.Unit
+				end
+				local up = math.abs(dir.Y) > 0.96
+					and (math.abs(dir:Dot(cf.UpVector)) < 0.9 and cf.UpVector or fL)
+					or Vector3.new(0, 1, 0)
+				ao.CFrame = CFrame.lookAt(Vector3.zero, dir, up)
+			else
+				ao.CFrame = CFrame.lookAt(Vector3.zero, flyLook, Vector3.new(0, 1, 0))
+			end
+
+			if currentRoot.AssemblyAngularVelocity.Magnitude > 6 then
+				currentRoot.AssemblyAngularVelocity = Vector3.zero
+			end
 		end
 
-		noclip()
+		root.AssemblyAngularVelocity = Vector3.zero
 		humanoid.PlatformStand = true
-		active:connect(RunService.Stepped, noclip)
+
 		active:connect(RunService.Heartbeat, function(dt)
 			local ok, err = pcall(step, dt)
 			if not ok then
@@ -3593,22 +3625,31 @@ local function makeFlyV2Feature()
 				Manager.set(feature.id, false)
 			end
 		end)
+
 		active:onCleanup(function()
-			humanoid.PlatformStand = false
-			pcall(function()
-				humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
-			end)
-			for trackObj, spd in pairs(savedTrackSpeeds) do
-				pcall(function()
-					if trackObj.IsPlaying then
-						trackObj:AdjustSpeed(spd)
-					end
-				end)
-			end
-			for part, value in pairs(collide) do
-				if part.Parent then
-					part.CanCollide = value
+			clearMovers()
+			if root and root.Parent then
+				root.AssemblyAngularVelocity = Vector3.zero
+				local currentVel = root.AssemblyLinearVelocity
+				if currentVel.Magnitude > 38 then
+					root.AssemblyLinearVelocity = currentVel.Unit * 38
 				end
+				local look = root.CFrame.LookVector
+				root.CFrame = CFrame.new(root.Position) * CFrame.Angles(0, math.atan2(-look.X, -look.Z), 0)
+			end
+			if humanoid and humanoid.Parent then
+				humanoid.AutoRotate = savedAutoRotate
+				humanoid.PlatformStand = savedPlatformStand
+				if humanoid.Health > 0 then
+					pcall(function()
+						humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+					end)
+				end
+			end
+			if savedAnimateDisabled and animateScript and animateScript.Parent then
+				pcall(function()
+					animateScript.Disabled = false
+				end)
 			end
 		end)
 	end
