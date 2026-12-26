@@ -1,24 +1,19 @@
--- rochess_instant_fix.luau (single-paste auto-start, Delta-safe __namecall)
+-- rochess_instant_nohook.luau (single-paste, no __namecall hook)
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local VirtualInputManager = game:GetService("VirtualInputManager")
-
-if getgenv then
-    getgenv().__AERO_ROCHESS_ACTIVE = true
-end
 
 local CFG = {
     Folder = "rochess_dump",
     BridgeUrl = "http://127.0.0.1:8787/bestmove",
     ThinkMs = 120,
-    PollSec = 0.35,
+    PollSec = 0.4,
     AutoClick = false,
 }
 
 local FILES = { "a", "b", "c", "d", "e", "f", "g", "h" }
 
--- Bind fungsi secara eksplisit (hindari colon call yang bisa kena hook/metatable)
-local jsonEncode = function(tbl: any): string
+local function jsonEncode(tbl: any): string
     local ok, res = pcall(HttpService.JSONEncode, HttpService, tbl)
     return ok and res or "{}"
 end
@@ -30,7 +25,7 @@ local function fullPath(inst: Instance): string
     return ok and s or "<invalid>"
 end
 
--- 1. Dump awal (sekali jalan)
+-- 1. Dump pasif (tanpa hookmetamethod)
 if makefolder and (not isfolder or not isfolder(CFG.Folder)) then
     pcall(makefolder, CFG.Folder)
 end
@@ -61,40 +56,7 @@ if writefile then
     pcall(writefile, CFG.Folder .. "/scripts.json", jsonEncode(scripts))
 end
 
--- 2. Remote spy aman (skip executor caller & antrean di luar __namecall)
-local logQueue: { string } = {}
-if hookmetamethod and getnamecallmethod and newcclosure then
-    local isCallerExecutor = checkcaller or function() return false end
-    local oldNamecall
-    oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
-        local method = getnamecallmethod()
-        if typeof(self) == "Instance"
-            and (method == "FireServer" or method == "InvokeServer")
-            and not isCallerExecutor()
-            and #logQueue < 500
-        then
-            local okP, path = pcall(game.GetFullName, self)
-            table.insert(logQueue, jsonEncode({
-                t = os.clock(),
-                m = method,
-                p = okP and path or tostring(self),
-            }) .. "\n")
-        end
-        return oldNamecall(self, ...)
-    end))
-
-    task.spawn(function()
-        while task.wait(0.5) do
-            if appendfile and #logQueue > 0 then
-                local chunk = table.concat(logQueue)
-                table.clear(logQueue)
-                pcall(appendfile, CFG.Folder .. "/remote_calls.jsonl", chunk)
-            end
-        end
-    end)
-end
-
--- 3. HUD
+-- 2. HUD
 local lp = Players.LocalPlayer
 local gui = lp and lp:FindFirstChildOfClass("PlayerGui")
 local badge: TextLabel?
@@ -107,18 +69,18 @@ if gui then
     sg.Parent = gui
 
     local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.fromOffset(260, 32)
+    lbl.Size = UDim2.fromOffset(280, 32)
     lbl.Position = UDim2.fromOffset(16, 16)
     lbl.BackgroundColor3 = Color3.fromRGB(18, 22, 28)
     lbl.TextColor3 = Color3.fromRGB(235, 245, 255)
     lbl.Font = Enum.Font.Code
     lbl.TextSize = 13
-    lbl.Text = "AERO: armed (fixed)"
+    lbl.Text = "AERO: armed (no-hook)"
     lbl.Parent = sg
     badge = lbl
 end
 
--- 4. Auto-discover square GuiObjects + UCI poll
+-- 3. Auto-discover square GuiObjects + UCI poll
 local squareMap: { [string]: GuiObject } = {}
 local function refreshSquares()
     table.clear(squareMap)
