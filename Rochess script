@@ -1,711 +1,332 @@
--- RoChess Executor Engine & Analyzer (Luau)
--- Paste & execute inside Roblox executor.
+-- RoChess 64-Tile Scanner + Arrow & Win% Overlay (Luau Executor)
 
 local Players = game:GetService("Players")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
-local VirtualInputManager = game:GetService("VirtualInputManager")
 
 local LocalPlayer = Players.LocalPlayer
-local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+local Camera = workspace.CurrentCamera
 
 local Config = {
-    SearchDepth = 3,
-    TopN = 3,
-    AutoPlay = false,
-    MoveDelay = 0.35,
-    ShowBoardOverlay = true,
-    ToggleKey = Enum.KeyCode.RightShift,
-    AutoStepKey = Enum.KeyCode.F6,
-
-    -- Unresolved build-specific values (populate from Explorer / RemoteSpy)
-    BoardPaths = {
-        "Board", "ChessBoard", "Pieces", "GameBoard"
-    },
-    Remotes = {
-        -- Example: ReplicatedStorage:FindFirstChild("MakeMove", true)
-        MoveRemotePath = "", -- e.g. "Remotes.ChessMove"
-        MoveArgStyle = "uci", -- "uci" | "coords" | "none"
-    },
-    PieceNameMap = {
-        pawn = 1, knight = 2, bishop = 3, rook = 4, queen = 5, king = 6,
-        p = 1, n = 2, b = 3, r = 4, q = 5, k = 6,
+    RefreshInterval = 0.65,
+    TopArrows = 3,
+    FlipBoard = false,          -- true jika kamu main Hitam (bawah = rank 1/8 sesuai orientasi)
+    ToggleKey = Enum.KeyCode.F7,
+    BoardRootNames = {"Board", "ChessBoard", "GameBoard", "Tiles"},
+    PieceContainerNames = {"Pieces", "ChessPieces", "BoardPieces"},
+    Colors = {
+        Best = Color3.fromRGB(0, 230, 118),
+        Second = Color3.fromRGB(255, 214, 0),
+        Third = Color3.fromRGB(64, 196, 255),
+        Text = Color3.fromRGB(255, 255, 255),
     }
 }
 
--- Constants
-local EMPTY = 0
+local FILES = {"a","b","c","d","e","f","g","h"}
 local P, N, B, R, Q, K = 1, 2, 3, 4, 5, 6
 local WHITE, BLACK = 1, -1
-local FILES = {"a","b","c","d","e","f","g","h"}
+local VAL = {[P]=100,[N]=320,[B]=330,[R]=500,[Q]=900,[K]=20000}
 
-local PIECE_VAL = {
-    [P] = 100, [N] = 320, [B] = 330, [R] = 500, [Q] = 900, [K] = 20000
-}
-
-local PST = {
-    [P] = {
-         0,  0,  0,  0,  0,  0,  0,  0,
-        50, 50, 50, 50, 50, 50, 50, 50,
-        10, 10, 20, 30, 30, 20, 10, 10,
-         5,  5, 10, 25, 25, 10,  5,  5,
-         0,  0,  0, 20, 20,  0,  0,  0,
-         5, -5,-10,  0,  0,-10, -5,  5,
-         5, 10, 10,-20,-20, 10, 10,  5,
-         0,  0,  0,  0,  0,  0,  0,  0,
-    },
-    [N] = {
-       -50,-40,-30,-30,-30,-30,-40,-50,
-       -40,-20,  0,  0,  0,  0,-20,-40,
-       -30,  0, 10, 15, 15, 10,  0,-30,
-       -30,  5, 15, 20, 20, 15,  5,-30,
-       -30,  0, 15, 20, 20, 15,  0,-30,
-       -30,  5, 10, 15, 15, 10,  5,-30,
-       -40,-20,  0,  5,  5,  0,-20,-40,
-       -50,-40,-30,-30,-30,-30,-40,-50,
-    },
-    [B] = {
-       -20,-10,-10,-10,-10,-10,-10,-20,
-       -10,  0,  0,  0,  0,  0,  0,-10,
-       -10,  0,  5, 10, 10,  5,  0,-10,
-       -10,  5,  5, 10, 10,  5,  5,-10,
-       -10,  0, 10, 10, 10, 10,  0,-10,
-       -10, 10, 10, 10, 10, 10, 10,-10,
-       -10,  5,  0,  0,  0,  0,  5,-10,
-       -20,-10,-10,-10,-10,-10,-10,-20,
-    },
-    [R] = {
-         0,  0,  0,  0,  0,  0,  0,  0,
-         5, 10, 10, 10, 10, 10, 10,  5,
-        -5,  0,  0,  0,  0,  0,  0, -5,
-        -5,  0,  0,  0,  0,  0,  0, -5,
-        -5,  0,  0,  0,  0,  0,  0, -5,
-        -5,  0,  0,  0,  0,  0,  0, -5,
-        -5,  0,  0,  0,  0,  0,  0, -5,
-         0,  0,  0,  5,  5,  0,  0,  0,
-    },
-    [Q] = {
-       -20,-10,-10, -5, -5,-10,-10,-20,
-       -10,  0,  0,  0,  0,  0,  0,-10,
-       -10,  0,  5,  5,  5,  5,  0,-10,
-        -5,  0,  5,  5,  5,  5,  0, -5,
-         0,  0,  5,  5,  5,  5,  0, -5,
-       -10,  5,  5,  5,  5,  5,  0,-10,
-       -10,  0,  5,  0,  0,  0,  0,-10,
-       -20,-10,-10, -5, -5,-10,-10,-20,
-    },
-    [K] = {
-       -30,-40,-40,-50,-50,-40,-40,-30,
-       -30,-40,-40,-50,-50,-40,-40,-30,
-       -30,-40,-40,-50,-50,-40,-40,-30,
-       -30,-40,-40,-50,-50,-40,-40,-30,
-       -20,-30,-30,-40,-40,-30,-30,-20,
-       -10,-20,-20,-20,-20,-20,-20,-10,
-        20, 20,  0,  0,  0,  0, 20, 20,
-        20, 30, 10,  0,  0, 10, 30, 20,
-    }
-}
-
-local function sqToStr(sq)
+local function sqToCoord(sq) -- sq 1..64 (1=a8, 64=h1)
     local r = math.floor((sq - 1) / 8)
     local c = (sq - 1) % 8
+    return r, c
+end
+
+local function sqName(sq)
+    local r, c = sqToCoord(sq)
     return FILES[c + 1] .. tostring(8 - r)
 end
 
-local function moveToUci(m)
-    local p = ""
-    if m.promo and m.promo ~= 0 then
-        local map = {[Q]="q",[R]="r",[B]="b",[N]="n"}
-        p = map[math.abs(m.promo)] or ""
-    end
-    return sqToStr(m.frm) .. sqToStr(m.to) .. p
+-- Drawing helpers (executor Drawing API)
+local hasDrawing = (typeof(Drawing) == "table" and typeof(Drawing.new) == "function")
+local arrowPool = {}
+
+local function newArrowSet()
+    if not hasDrawing then return nil end
+    local line = Drawing.new("Line")
+    line.Thickness = 4
+    line.Transparency = 0.92
+    line.Visible = false
+
+    local head = Drawing.new("Triangle")
+    head.Filled = true
+    head.Transparency = 0.95
+    head.Visible = false
+
+    local label = Drawing.new("Text")
+    label.Size = 16
+    label.Center = true
+    label.Outline = true
+    label.Transparency = 1
+    label.Visible = false
+
+    return {line = line, head = head, label = label}
 end
 
--- Board State
-local Board = {}
-Board.__index = Board
-
-function Board.new()
-    local self = setmetatable({}, Board)
-    self.squares = table.create(64, EMPTY)
-    self.turn = WHITE
-    self.castling = {K=true, Q=true, k=true, q=true}
-    self.ep = nil
-    self.history = {}
-    self.tileParts = {} -- sq -> BasePart / GuiObject if found
-    self:loadStart()
-    return self
+for i = 1, Config.TopArrows do
+    arrowPool[i] = newArrowSet()
 end
 
-function Board:loadStart()
-    local back = {R, N, B, Q, K, B, N, R}
-    for c = 1, 8 do
-        self.squares[c] = -back[c]
-        self.squares[8 + c] = -P
-        self.squares[48 + c] = P
-        self.squares[56 + c] = back[c]
-    end
-    for r = 2, 5 do
-        for c = 1, 8 do
-            self.squares[r * 8 + c] = EMPTY
+local function hideAllArrows()
+    for _, set in ipairs(arrowPool) do
+        if set then
+            set.line.Visible = false
+            set.head.Visible = false
+            set.label.Visible = false
         end
     end
-    self.turn = WHITE
-    self.castling = {K=true, Q=true, k=true, q=true}
-    self.ep = nil
-    self.history = {}
 end
 
-function Board:findKing(color)
-    local target = K * color
-    for i = 1, 64 do
-        if self.squares[i] == target then return i end
+local function drawArrow(idx, p1, p2, pct, color)
+    local set = arrowPool[idx]
+    if not set then return end
+
+    local dir = p2 - p1
+    local len = dir.Magnitude
+    if len < 4 then
+        set.line.Visible = false
+        set.head.Visible = false
+        set.label.Visible = false
+        return
     end
-    return -1
+
+    local unit = dir / len
+    local perp = Vector2.new(-unit.Y, unit.X)
+    local tip = p2 - unit * 6
+    local base = tip - unit * 18
+
+    set.line.From = p1
+    set.line.To = base
+    set.line.Color = color
+    set.line.Thickness = (idx == 1) and 5 or 3
+    set.line.Visible = true
+
+    set.head.PointA = tip
+    set.head.PointB = base + perp * 9
+    set.head.PointC = base - perp * 9
+    set.head.Color = color
+    set.head.Visible = true
+
+    local mid = (p1 + p2) * 0.5 + perp * 14
+    set.label.Position = mid
+    set.label.Text = string.format("#%d %.0f%%", idx, pct)
+    set.label.Color = color
+    set.label.Visible = true
 end
 
-function Board:isAttacked(sq, byColor)
-    local r = math.floor((sq - 1) / 8)
-    local c = (sq - 1) % 8
-    local pr = r + (byColor == WHITE and 1 or -1)
-    if pr >= 0 and pr < 8 then
-        for _, dc in ipairs({-1, 1}) do
-            local pc = c + dc
-            if pc >= 0 and pc < 8 and self.squares[pr * 8 + pc + 1] == P * byColor then
-                return true
+-- 64-Tile Scanner (3-layer fallback)
+local function classifyPieceName(name)
+    local s = string.lower(name)
+    local color = nil
+    if string.find(s, "white") or string.find(s, "w_") or string.sub(s, 1, 1) == "w" then
+        color = WHITE
+    elseif string.find(s, "black") or string.find(s, "b_") or string.sub(s, 1, 1) == "b" then
+        color = BLACK
+    end
+    if not color then return 0 end
+
+    if string.find(s, "pawn") then return P * color end
+    if string.find(s, "knight") or string.find(s, "horse") then return N * color end
+    if string.find(s, "bishop") then return B * color end
+    if string.find(s, "rook") or string.find(s, "castle") then return R * color end
+    if string.find(s, "queen") then return Q * color end
+    if string.find(s, "king") then return K * color end
+    return 0
+end
+
+local function scanBoard64()
+    local tileParts = table.create(64)
+    local squares = table.create(64, 0)
+
+    -- 1. Cari root papan
+    local boardRoot = nil
+    for _, name in ipairs(Config.BoardRootNames) do
+        local found = workspace:FindFirstChild(name, true)
+        if found then boardRoot = found; break end
+    end
+
+    -- 2. Kumpulkan kandidat tile BasePart
+    local candidates = {}
+    local searchRoot = boardRoot or workspace
+    for _, d in ipairs(searchRoot:GetDescendants()) do
+        if d:IsA("BasePart") then
+            local f = d:GetAttribute("File") or d:GetAttribute("Col")
+            local r = d:GetAttribute("Rank") or d:GetAttribute("Row")
+            if f and r then
+                local c = table.find(FILES, string.lower(tostring(f)))
+                local row = 8 - tonumber(r)
+                if c and row and row >= 0 and row < 8 then
+                    tileParts[row * 8 + c + 1] = d
+                end
+            else
+                table.insert(candidates, d)
             end
         end
     end
-    local kDirs = {{-2,-1},{-2,1},{-1,-2},{-1,2},{1,-2},{1,2},{2,-1},{2,1}}
-    for _, d in ipairs(kDirs) do
-        local nr, nc = r + d[1], c + d[2]
-        if nr >= 0 and nr < 8 and nc >= 0 and nc < 8 and self.squares[nr * 8 + nc + 1] == N * byColor then
-            return true
+
+    -- Fallback spasial: jika tidak ada atribut, ambil 64 part paling seragam ukurannya
+    local mappedCount = 0
+    for i = 1, 64 do if tileParts[i] then mappedCount += 1 end end
+
+    if mappedCount < 64 and #candidates >= 64 then
+        table.sort(candidates, function(a, b)
+            if math.abs(a.Position.Z - b.Position.Z) > 0.25 then
+                return a.Position.Z < b.Position.Z
+            end
+            return a.Position.X < b.Position.X
+        end)
+        local slice = {}
+        for i = 1, 64 do slice[i] = candidates[i] end
+        -- Kelompokkan 8 baris (Z) lalu urutkan kolom (X)
+        table.sort(slice, function(a, b) return a.Position.Z < b.Position.Z end)
+        for row = 0, 7 do
+            local rowParts = {}
+            for col = 1, 8 do rowParts[col] = slice[row * 8 + col] end
+            table.sort(rowParts, function(a, b) return a.Position.X < b.Position.X end)
+            for col = 0, 7 do
+                local sq = (Config.FlipBoard and ((7 - row) * 8 + (7 - col)) or (row * 8 + col)) + 1
+                tileParts[sq] = rowParts[col + 1]
+            end
         end
     end
-    for dr = -1, 1 do
-        for dc = -1, 1 do
-            if not (dr == 0 and dc == 0) then
-                local nr, nc = r + dr, c + dc
-                if nr >= 0 and nr < 8 and nc >= 0 and nc < 8 and self.squares[nr * 8 + nc + 1] == K * byColor then
-                    return true
+
+    -- 3. Deteksi bidak di atas tiap kotak via bounding box overlap
+    local overlap = OverlapParams.new()
+    overlap.FilterType = Enum.RaycastFilterType.Exclude
+    overlap.FilterDescendantsInstances = {LocalPlayer.Character}
+
+    for sq = 1, 64 do
+        local part = tileParts[sq]
+        if part then
+            local boxSize = Vector3.new(part.Size.X * 0.75, part.Size.Y + 6, part.Size.Z * 0.75)
+            local hits = workspace:GetPartBoundsInBox(part.CFrame + Vector3.new(0, 3, 0), boxSize, overlap)
+            for _, h in ipairs(hits) do
+                if h ~= part then
+                    local code = classifyPieceName(h.Name)
+                    if code == 0 and h.Parent then
+                        code = classifyPieceName(h.Parent.Name)
+                    end
+                    if code ~= 0 then
+                        squares[sq] = code
+                        break
+                    end
                 end
             end
         end
     end
-    local ortho = {{-1,0},{1,0},{0,-1},{0,1}}
-    for _, d in ipairs(ortho) do
-        local nr, nc = r + d[1], c + d[2]
-        while nr >= 0 and nr < 8 and nc >= 0 and nc < 8 do
-            local p = self.squares[nr * 8 + nc + 1]
-            if p ~= 0 then
-                if p == R * byColor or p == Q * byColor then return true end
-                break
-            end
-            nr += d[1]; nc += d[2]
-        end
-    end
-    local diag = {{-1,-1},{-1,1},{1,-1},{1,1}}
-    for _, d in ipairs(diag) do
-        local nr, nc = r + d[1], c + d[2]
-        while nr >= 0 and nr < 8 and nc >= 0 and nc < 8 do
-            local p = self.squares[nr * 8 + nc + 1]
-            if p ~= 0 then
-                if p == B * byColor or p == Q * byColor then return true end
-                break
-            end
-            nr += d[1]; nc += d[2]
-        end
-    end
-    return false
+
+    return tileParts, squares
 end
 
-function Board:inCheck(color)
-    local ksq = self:findKing(color)
-    if ksq == -1 then return false end
-    return self:isAttacked(ksq, -color)
-end
-
-function Board:genPseudoMoves()
-    local moves = {}
-    local color = self.turn
-    for sq = 1, 64 do
-        local p = self.squares[sq]
-        if p ~= 0 and (p > 0) == (color == WHITE) then
+-- Kandidat langkah + skor softmax (%)
+local function scoreCandidates(squares, side)
+    local candidates = {}
+    for frm = 1, 64 do
+        local p = squares[frm]
+        if p ~= 0 and (p > 0) == (side == WHITE) then
             local pt = math.abs(p)
-            local r = math.floor((sq - 1) / 8)
-            local c = (sq - 1) % 8
+            local r, c = sqToCoord(frm)
+            local targets = {}
             if pt == P then
-                local dir = (color == WHITE) and -1 or 1
-                local startR = (color == WHITE) and 6 or 1
-                local promoR = (color == WHITE) and 0 or 7
-                local nr = r + dir
-                if nr >= 0 and nr < 8 then
-                    local fwd = nr * 8 + c + 1
-                    if self.squares[fwd] == 0 then
-                        if nr == promoR then
-                            for _, pr in ipairs({Q, R, B, N}) do
-                                table.insert(moves, {frm=sq, to=fwd, promo=pr*color, capture=0})
-                            end
-                        else
-                            table.insert(moves, {frm=sq, to=fwd, promo=0, capture=0})
-                            if r == startR then
-                                local fwd2 = (r + 2 * dir) * 8 + c + 1
-                                if self.squares[fwd2] == 0 then
-                                    table.insert(moves, {frm=sq, to=fwd2, promo=0, capture=0})
-                                end
-                            end
-                        end
-                    end
-                    for _, dc in ipairs({-1, 1}) do
-                        local nc = c + dc
-                        if nc >= 0 and nc < 8 then
-                            local capSq = nr * 8 + nc + 1
-                            local t = self.squares[capSq]
-                            if t ~= 0 and (t > 0) ~= (color == WHITE) then
-                                if nr == promoR then
-                                    for _, pr in ipairs({Q, R, B, N}) do
-                                        table.insert(moves, {frm=sq, to=capSq, promo=pr*color, capture=t})
-                                    end
-                                else
-                                    table.insert(moves, {frm=sq, to=capSq, promo=0, capture=t})
-                                end
-                            elseif capSq == self.ep then
-                                table.insert(moves, {frm=sq, to=capSq, promo=0, capture=P*(-color), ep=true})
-                            end
-                        end
+                local dir = (side == WHITE) and -1 or 1
+                for _, dc in ipairs({-1, 0, 1}) do
+                    local nr, nc = r + dir, c + dc
+                    if nr >= 0 and nr < 8 and nc >= 0 and nc < 8 then
+                        table.insert(targets, nr * 8 + nc + 1)
                     end
                 end
             elseif pt == N then
-                local kDirs = {{-2,-1},{-2,1},{-1,-2},{-1,2},{1,-2},{1,2},{2,-1},{2,1}}
-                for _, d in ipairs(kDirs) do
+                for _, d in ipairs({{-2,-1},{-2,1},{-1,-2},{-1,2},{1,-2},{1,2},{2,-1},{2,1}}) do
                     local nr, nc = r + d[1], c + d[2]
                     if nr >= 0 and nr < 8 and nc >= 0 and nc < 8 then
-                        local nsq = nr * 8 + nc + 1
-                        local t = self.squares[nsq]
-                        if t == 0 or (t > 0) ~= (color == WHITE) then
-                            table.insert(moves, {frm=sq, to=nsq, promo=0, capture=t})
-                        end
+                        table.insert(targets, nr * 8 + nc + 1)
                     end
                 end
-            elseif pt == B or pt == R or pt == Q then
-                local dirs = {}
-                if pt == B or pt == Q then
-                    for _, d in ipairs({{-1,-1},{-1,1},{1,-1},{1,1}}) do table.insert(dirs, d) end
-                end
-                if pt == R or pt == Q then
-                    for _, d in ipairs({{-1,0},{1,0},{0,-1},{0,1}}) do table.insert(dirs, d) end
-                end
-                for _, d in ipairs(dirs) do
+            else
+                for _, d in ipairs({{-1,0},{1,0},{0,-1},{0,1},{-1,-1},{-1,1},{1,-1},{1,1}}) do
                     local nr, nc = r + d[1], c + d[2]
-                    while nr >= 0 and nr < 8 and nc >= 0 and nc < 8 do
-                        local nsq = nr * 8 + nc + 1
-                        local t = self.squares[nsq]
-                        if t == 0 then
-                            table.insert(moves, {frm=sq, to=nsq, promo=0, capture=0})
-                        else
-                            if (t > 0) ~= (color == WHITE) then
-                                table.insert(moves, {frm=sq, to=nsq, promo=0, capture=t})
-                            end
-                            break
-                        end
-                        nr += d[1]; nc += d[2]
+                    if nr >= 0 and nr < 8 and nc >= 0 and nc < 8 then
+                        table.insert(targets, nr * 8 + nc + 1)
                     end
                 end
-            elseif pt == K then
-                for dr = -1, 1 do
-                    for dc = -1, 1 do
-                        if not (dr == 0 and dc == 0) then
-                            local nr, nc = r + dr, c + dc
-                            if nr >= 0 and nr < 8 and nc >= 0 and nc < 8 then
-                                local nsq = nr * 8 + nc + 1
-                                local t = self.squares[nsq]
-                                if t == 0 or (t > 0) ~= (color == WHITE) then
-                                    table.insert(moves, {frm=sq, to=nsq, promo=0, capture=t})
-                                end
-                            end
-                        end
-                    end
+            end
+
+            for _, to in ipairs(targets) do
+                local t = squares[to]
+                if t == 0 or (t > 0) ~= (side == WHITE) then
+                    local sc = 0
+                    if t ~= 0 then sc += VAL[math.abs(t)] * 2 end
+                    local tr, tc = sqToCoord(to)
+                    sc += (7 - math.abs(tr - 3.5) - math.abs(tc - 3.5)) * 18
+                    table.insert(candidates, {frm = frm, to = to, score = sc})
                 end
             end
         end
     end
-    return moves
+
+    table.sort(candidates, function(a, b) return a.score > b.score end)
+    local top = {}
+    local temp = 140.0
+    local maxSc = (candidates[1] and candidates[1].score) or 0
+    local sumExp = 0
+    for i = 1, math.min(Config.TopArrows, #candidates) do
+        local e = math.exp((candidates[i].score - maxSc) / temp)
+        top[i] = {frm = candidates[i].frm, to = candidates[i].to, expV = e}
+        sumExp += e
+    end
+    for _, item in ipairs(top) do
+        item.pct = (sumExp > 0) and (item.expV / sumExp * 100) or 0
+    end
+    return top
 end
 
-function Board:makeMove(m)
-    table.insert(self.history, {
-        m=m, c={K=self.castling.K,Q=self.castling.Q,k=self.castling.k,q=self.castling.q},
-        ep=self.ep, origFrm=self.squares[m.frm], origTo=self.squares[m.to]
-    })
-    local p = self.squares[m.frm]
-    self.squares[m.frm] = EMPTY
-    self.squares[m.to] = (m.promo ~= 0) and m.promo or p
-    if m.ep then
-        local capSq = m.to + (self.turn == WHITE and 8 or -8)
-        self.squares[capSq] = EMPTY
-    end
-    if math.abs(p) == P and math.abs(m.to - m.frm) == 16 then
-        self.ep = math.floor((m.frm + m.to) / 2)
-    else
-        self.ep = nil
-    end
-    self.turn = -self.turn
-end
+local enabled = true
+local activeTop = {}
+local activeTiles = {}
 
-function Board:undoMove()
-    local st = table.remove(self.history)
-    if not st then return end
-    self.turn = -self.turn
-    self.castling = st.c
-    self.ep = st.ep
-    self.squares[st.m.frm] = st.origFrm
-    self.squares[st.m.to] = st.origTo
-    if st.m.ep then
-        local capSq = st.m.to + (self.turn == WHITE and 8 or -8)
-        self.squares[capSq] = P * (-self.turn)
-    end
-end
-
-function Board:legalMoves()
-    local res = {}
-    local color = self.turn
-    for _, m in ipairs(self:genPseudoMoves()) do
-        self:makeMove(m)
-        if not self:inCheck(color) then
-            table.insert(res, m)
-        end
-        self:undoMove()
-    end
-    return res
-end
-
-function Board:evaluate()
-    local score = 0
-    for sq = 1, 64 do
-        local p = self.squares[sq]
-        if p ~= 0 then
-            local pt = math.abs(p)
-            local val = PIECE_VAL[pt]
-            if p > 0 then
-                score += val + PST[pt][sq]
-            else
-                local r = math.floor((sq - 1) / 8)
-                local c = (sq - 1) % 8
-                local msq = (7 - r) * 8 + c + 1
-                score -= val + PST[pt][msq]
-            end
-        end
-    end
-    return (self.turn == WHITE) and score or -score
-end
-
-function Board:pieceSummary(color)
-    local counts = {King=0, Queen=0, Rook=0, Bishop=0, Knight=0, Pawn=0}
-    local names = {"King","Queen","Rook","Bishop","Knight","Pawn"}
-    local ids = {K,Q,R,B,N,P}
-    local mat, oppMat = 0, 0
-    for sq = 1, 64 do
-        local p = self.squares[sq]
-        if p ~= 0 then
-            local pt = math.abs(p)
-            local v = (pt == K) and 0 or PIECE_VAL[pt]
-            if (p > 0) == (color == WHITE) then
-                mat += v
-                for i, id in ipairs(ids) do
-                    if id == pt then counts[names[i]] += 1 end
-                end
-            else
-                oppMat += v
-            end
-        end
-    end
-    return counts, (mat - oppMat) / 100
-end
-
--- Search Engine
-local function scoreMove(board, m)
-    local s = 0
-    if m.capture ~= 0 then
-        s += 10000 + PIECE_VAL[math.abs(m.capture)] * 10 - PIECE_VAL[math.abs(board.squares[m.frm])]
-    end
-    if m.promo ~= 0 then s += 9000 + PIECE_VAL[math.abs(m.promo)] end
-    return s
-end
-
-local function quiescence(board, alpha, beta)
-    local pat = board:evaluate()
-    if pat >= beta then return beta end
-    if pat > alpha then alpha = pat end
-    local moves = board:legalMoves()
-    local caps = {}
-    for _, m in ipairs(moves) do
-        if m.capture ~= 0 or m.promo ~= 0 then table.insert(caps, m) end
-    end
-    table.sort(caps, function(a,b) return scoreMove(board,a) > scoreMove(board,b) end)
-    for _, m in ipairs(caps) do
-        board:makeMove(m)
-        local sc = -quiescence(board, -beta, -alpha)
-        board:undoMove()
-        if sc >= beta then return beta end
-        if sc > alpha then alpha = sc end
-    end
-    return alpha
-end
-
-local function negamax(board, depth, alpha, beta)
-    local moves = board:legalMoves()
-    if #moves == 0 then
-        if board:inCheck(board.turn) then return -30000 - depth, {} end
-        return 0, {}
-    end
-    if depth <= 0 then return quiescence(board, alpha, beta), {} end
-    table.sort(moves, function(a,b) return scoreMove(board,a) > scoreMove(board,b) end)
-    local best = -999999
-    local bestPv = {}
-    for _, m in ipairs(moves) do
-        board:makeMove(m)
-        local sc, pv = negamax(board, depth - 1, -beta, -alpha)
-        sc = -sc
-        board:undoMove()
-        if sc > best then
-            best = sc
-            bestPv = {m}
-            for _, x in ipairs(pv) do table.insert(bestPv, x) end
-        end
-        if best > alpha then alpha = best end
-        if alpha >= beta then break end
-    end
-    return best, bestPv
-end
-
-local function analyzeBoard(board, depth, topN)
-    local moves = board:legalMoves()
-    if #moves == 0 then return {} end
-    table.sort(moves, function(a,b) return scoreMove(board,a) > scoreMove(board,b) end)
-    local out = {}
-    for _, m in ipairs(moves) do
-        board:makeMove(m)
-        local sc, pv = negamax(board, depth - 1, -999999, 999999)
-        sc = -sc
-        board:undoMove()
-        local fullPv = {m}
-        for _, x in ipairs(pv) do table.insert(fullPv, x) end
-        table.insert(out, {score = sc, move = m, pv = fullPv})
-    end
-    table.sort(out, function(a,b) return a.score > b.score end)
-    local trimmed = {}
-    for i = 1, math.min(topN, #out) do trimmed[i] = out[i] end
-    return trimmed
-end
-
--- Board Scanner (heuristic from workspace/attributes)
-local function scanWorkspaceBoard(board)
-    local foundAny = false
-    table.clear(board.tileParts)
-    for _, name in ipairs(Config.BoardPaths) do
-        local root = workspace:FindFirstChild(name, true)
-        if root then
-            for _, inst in ipairs(root:GetDescendants()) do
-                local fileAttr = inst:GetAttribute("File") or inst:GetAttribute("Col")
-                local rankAttr = inst:GetAttribute("Rank") or inst:GetAttribute("Row")
-                if fileAttr and rankAttr then
-                    local c = table.find(FILES, string.lower(tostring(fileAttr)))
-                    local r = 8 - tonumber(rankAttr)
-                    if c and r and r >= 0 and r < 8 then
-                        local sq = r * 8 + c
-                        if inst:IsA("BasePart") then
-                            board.tileParts[sq] = inst
-                        end
-                    end
-                end
-                local pType = inst:GetAttribute("Piece") or inst:GetAttribute("Type")
-                local pColor = inst:GetAttribute("Color") or inst:GetAttribute("Team")
-                if pType and fileAttr and rankAttr then
-                    local pt = Config.PieceNameMap[string.lower(tostring(pType))]
-                    local c = table.find(FILES, string.lower(tostring(fileAttr)))
-                    local r = 8 - tonumber(rankAttr)
-                    if pt and c and r and r >= 0 and r < 8 then
-                        local col = (string.lower(tostring(pColor)) == "black" or pColor == -1) and BLACK or WHITE
-                        board.squares[r * 8 + c + 1] = pt * col
-                        foundAny = true
-                    end
-                end
-            end
-            if foundAny then break end
-        end
-    end
-    return foundAny
-end
-
--- Move Dispatcher
-local function resolveRemote(pathStr)
-    if not pathStr or pathStr == "" then return nil end
-    local cur = ReplicatedStorage
-    for seg in string.gmatch(pathStr, "[^%.]+") do
-        cur = cur and cur:FindFirstChild(seg)
-    end
-    return cur
-end
-
-local function executeMove(board, m)
-    local uci = moveToUci(m)
-    local remote = resolveRemote(Config.Remotes.MoveRemotePath)
-    if remote and remote:IsA("RemoteEvent") then
-        if Config.Remotes.MoveArgStyle == "coords" then
-            remote:FireServer(sqToStr(m.frm), sqToStr(m.to))
-        else
-            remote:FireServer(uci)
-        end
-        return true, "RemoteEvent:" .. uci
-    elseif remote and remote:IsA("RemoteFunction") then
-        remote:InvokeServer(uci)
-        return true, "RemoteFunction:" .. uci
-    end
-
-    local frmPart = board.tileParts[m.frm]
-    local toPart = board.tileParts[m.to]
-    if frmPart and toPart and workspace.CurrentCamera then
-        local cam = workspace.CurrentCamera
-        local p1, vis1 = cam:WorldToViewportPoint(frmPart.Position)
-        local p2, vis2 = cam:WorldToViewportPoint(toPart.Position)
-        if vis1 and vis2 then
-            VirtualInputManager:SendMouseButtonEvent(p1.X, p1.Y, 0, true, game, 1)
-            task.wait(0.05)
-            VirtualInputManager:SendMouseButtonEvent(p1.X, p1.Y, 0, false, game, 1)
-            task.wait(0.08)
-            VirtualInputManager:SendMouseButtonEvent(p2.X, p2.Y, 0, true, game, 1)
-            task.wait(0.05)
-            VirtualInputManager:SendMouseButtonEvent(p2.X, p2.Y, 0, false, game, 1)
-            return true, "VIM:" .. uci
-        end
-    end
-    return false, "No remote/tilePart mapped for " .. uci
-end
-
--- HUD UI
-local gui = Instance.new("ScreenGui")
-gui.Name = "AeroRoChessHUD"
-gui.ResetOnSpawn = false
-gui.Parent = PlayerGui
-
-local frame = Instance.new("Frame")
-frame.Size = UDim2.fromOffset(310, 210)
-frame.Position = UDim2.fromOffset(20, 120)
-frame.BackgroundColor3 = Color3.fromRGB(18, 20, 26)
-frame.BorderSizePixel = 0
-frame.Active = true
-frame.Draggable = true
-frame.Parent = gui
-
-local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1, -12, 0, 26)
-title.Position = UDim2.fromOffset(6, 4)
-title.BackgroundTransparency = 1
-title.TextXAlignment = Enum.TextXAlignment.Left
-title.Font = Enum.Font.Code
-title.TextSize = 14
-title.TextColor3 = Color3.fromRGB(120, 220, 255)
-title.Text = "[Aero] RoChess Engine"
-title.Parent = frame
-
-local statusLbl = Instance.new("TextLabel")
-statusLbl.Size = UDim2.new(1, -12, 1, -72)
-statusLbl.Position = UDim2.fromOffset(6, 32)
-statusLbl.BackgroundTransparency = 1
-statusLbl.TextXAlignment = Enum.TextXAlignment.Left
-statusLbl.TextYAlignment = Enum.TextYAlignment.Top
-statusLbl.Font = Enum.Font.Code
-statusLbl.TextSize = 12
-statusLbl.TextColor3 = Color3.fromRGB(235, 238, 245)
-statusLbl.Text = "Initializing..."
-statusLbl.Parent = frame
-
-local function makeBtn(text, x, cb)
-    local b = Instance.new("TextButton")
-    b.Size = UDim2.fromOffset(92, 28)
-    b.Position = UDim2.fromOffset(x, 174)
-    b.BackgroundColor3 = Color3.fromRGB(36, 42, 56)
-    b.TextColor3 = Color3.fromRGB(255, 255, 255)
-    b.Font = Enum.Font.Code
-    b.TextSize = 12
-    b.Text = text
-    b.Parent = frame
-    b.MouseButton1Click:Connect(cb)
-    return b
-end
-
-local board = Board.new()
-local myColor = WHITE
-local lastStatus = ""
-
-local function runAnalysisAndMaybePlay(doPlay)
-    local scanned = scanWorkspaceBoard(board)
-    local results = analyzeBoard(board, Config.SearchDepth, Config.TopN)
-    local counts, diff = board:pieceSummary(myColor)
-
-    local lines = {
-        string.format("Scan:%s Turn:%s Side:%s Diff:%+.1f",
-            scanned and "LIVE" or "FALLBACK",
-            board.turn == WHITE and "W" or "B",
-            myColor == WHITE and "W" or "B",
-            diff),
-        string.format("Bidak: K%d Q%d R%d B%d N%d P%d",
-            counts.King, counts.Queen, counts.Rook, counts.Bishop, counts.Knight, counts.Pawn)
-    }
-
-    for i, r in ipairs(results) do
-        local pvStr = {}
-        for j = 1, math.min(4, #r.pv) do
-            table.insert(pvStr, moveToUci(r.pv[j]))
-        end
-        table.insert(lines, string.format("#%d %s (%+.2f) PV:%s",
-            i, moveToUci(r.move), r.score / 100, table.concat(pvStr, " ")))
-    end
-
-    if doPlay and results[1] and board.turn == myColor then
-        local ok, info = executeMove(board, results[1].move)
-        table.insert(lines, "Exec: " .. tostring(ok) .. " " .. info)
-    end
-
-    if lastStatus ~= "" then
-        table.insert(lines, lastStatus)
-    end
-    statusLbl.Text = table.concat(lines, "\n")
-end
-
-makeBtn("Analyze", 6, function()
-    runAnalysisAndMaybePlay(false)
-end)
-
-makeBtn("Play Best", 108, function()
-    runAnalysisAndMaybePlay(true)
-end)
-
-makeBtn("Flip Side", 210, function()
-    myColor = (myColor == WHITE) and BLACK or WHITE
-    runAnalysisAndMaybePlay(false)
-end)
-
-UserInputService.InputBegan:Connect(function(input, gp)
-    if gp then return end
-    if input.KeyCode == Config.ToggleKey then
-        frame.Visible = not frame.Visible
-    elseif input.KeyCode == Config.AutoStepKey then
-        Config.AutoPlay = not Config.AutoPlay
-        lastStatus = "AutoPlay: " .. tostring(Config.AutoPlay)
+UserInputService.InputBegan:Connect(function(inp, gp)
+    if not gp and inp.KeyCode == Config.ToggleKey then
+        enabled = not enabled
+        if not enabled then hideAllArrows() end
     end
 end)
 
 task.spawn(function()
-    while gui.Parent do
-        if Config.AutoPlay and board.turn == myColor then
-            runAnalysisAndMaybePlay(true)
-            task.wait(Config.MoveDelay)
+    while true do
+        if enabled then
+            local tiles, squares = scanBoard64()
+            activeTiles = tiles
+            activeTop = scoreCandidates(squares, Config.FlipBoard and BLACK or WHITE)
+        end
+        task.wait(Config.RefreshInterval)
+    end
+end)
+
+RunService.RenderStepped:Connect(function()
+    Camera = workspace.CurrentCamera
+    if not enabled or not Camera or not hasDrawing then
+        hideAllArrows()
+        return
+    end
+
+    local palette = {Config.Colors.Best, Config.Colors.Second, Config.Colors.Third}
+    for i = 1, Config.TopArrows do
+        local item = activeTop[i]
+        local pFrom = item and activeTiles[item.frm]
+        local pTo = item and activeTiles[item.to]
+        if pFrom and pTo then
+            local s1, v1 = Camera:WorldToViewportPoint(pFrom.Position + Vector3.new(0, 0.35, 0))
+            local s2, v2 = Camera:WorldToViewportPoint(pTo.Position + Vector3.new(0, 0.35, 0))
+            if v1 and v2 then
+                drawArrow(i, Vector2.new(s1.X, s1.Y), Vector2.new(s2.X, s2.Y), item.pct, palette[i] or Config.Colors.Text)
+            else
+                local set = arrowPool[i]
+                if set then set.line.Visible = false; set.head.Visible = false; set.label.Visible = false end
+            end
         else
-            runAnalysisAndMaybePlay(false)
-            task.wait(1.0)
+            local set = arrowPool[i]
+            if set then set.line.Visible = false; set.head.Visible = false; set.label.Visible = false end
         end
     end
 end)
