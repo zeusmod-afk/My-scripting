@@ -1,13 +1,11 @@
--- rochess_instant.luau (single-paste auto-start)
-if getgenv then
-    if getgenv().__AERO_ROCHESS_ACTIVE then return end
-    getgenv().__AERO_ROCHESS_ACTIVE = true
-end
-
+-- rochess_instant_fix.luau (single-paste auto-start, Delta-safe __namecall)
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
-local RunService = game:GetService("RunService")
 local VirtualInputManager = game:GetService("VirtualInputManager")
+
+if getgenv then
+    getgenv().__AERO_ROCHESS_ACTIVE = true
+end
 
 local CFG = {
     Folder = "rochess_dump",
@@ -19,78 +17,108 @@ local CFG = {
 
 local FILES = { "a", "b", "c", "d", "e", "f", "g", "h" }
 
-local function ensureDir(dir: string)
-    if makefolder and (not isfolder or not isfolder(dir)) then
-        pcall(makefolder, dir)
-    end
+-- Bind fungsi secara eksplisit (hindari colon call yang bisa kena hook/metatable)
+local jsonEncode = function(tbl: any): string
+    local ok, res = pcall(HttpService.JSONEncode, HttpService, tbl)
+    return ok and res or "{}"
 end
 
 local function fullPath(inst: Instance): string
-    local ok, s = pcall(function() return inst:GetFullName() end)
+    local ok, s = pcall(function()
+        return game.GetFullName(inst)
+    end)
     return ok and s or "<invalid>"
 end
 
--- 1. Immediate dump & spy
-ensureDir(CFG.Folder)
+-- 1. Dump awal (sekali jalan)
+if makefolder and (not isfolder or not isfolder(CFG.Folder)) then
+    pcall(makefolder, CFG.Folder)
+end
+
 local remotes, scripts = {}, {}
 local function scan(root: Instance, depth: number)
     if depth > 10 then return end
+    local okC, children = pcall(function() return root:GetChildren() end)
+    if not okC then return end
     if root:IsA("RemoteEvent") or root:IsA("RemoteFunction") then
         table.insert(remotes, { class = root.ClassName, path = fullPath(root) })
     elseif root:IsA("LocalScript") or root:IsA("ModuleScript") then
         table.insert(scripts, { class = root.ClassName, path = fullPath(root) })
     end
-    for _, c in ipairs(root:GetChildren()) do
+    for _, c in ipairs(children) do
         scan(c, depth + 1)
     end
 end
-for _, svc in ipairs({ game:GetService("ReplicatedStorage"), game:GetService("StarterGui"), game:GetService("Workspace") }) do
+for _, svc in ipairs({
+    game:GetService("ReplicatedStorage"),
+    game:GetService("StarterGui"),
+    game:GetService("Workspace"),
+}) do
     pcall(scan, svc, 0)
 end
 if writefile then
-    pcall(writefile, CFG.Folder .. "/remotes.json", HttpService:JSONEncode(remotes))
-    pcall(writefile, CFG.Folder .. "/scripts.json", HttpService:JSONEncode(scripts))
+    pcall(writefile, CFG.Folder .. "/remotes.json", jsonEncode(remotes))
+    pcall(writefile, CFG.Folder .. "/scripts.json", jsonEncode(scripts))
 end
 
+-- 2. Remote spy aman (skip executor caller & antrean di luar __namecall)
+local logQueue: { string } = {}
 if hookmetamethod and getnamecallmethod and newcclosure then
-    local old
-    old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
-        local m = getnamecallmethod()
-        if typeof(self) == "Instance" and (m == "FireServer" or m == "InvokeServer") and appendfile then
-            local row = HttpService:JSONEncode({ t = os.clock(), m = m, p = fullPath(self) }) .. "\n"
-            pcall(appendfile, CFG.Folder .. "/remote_calls.jsonl", row)
+    local isCallerExecutor = checkcaller or function() return false end
+    local oldNamecall
+    oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+        local method = getnamecallmethod()
+        if typeof(self) == "Instance"
+            and (method == "FireServer" or method == "InvokeServer")
+            and not isCallerExecutor()
+            and #logQueue < 500
+        then
+            local okP, path = pcall(game.GetFullName, self)
+            table.insert(logQueue, jsonEncode({
+                t = os.clock(),
+                m = method,
+                p = okP and path or tostring(self),
+            }) .. "\n")
         end
-        return old(self, ...)
+        return oldNamecall(self, ...)
     end))
-end
-if type(saveinstance) == "function" then
+
     task.spawn(function()
-        pcall(saveinstance, { FilePath = CFG.Folder .. "/rochess_client.rbxlx", Decompile = true })
+        while task.wait(0.5) do
+            if appendfile and #logQueue > 0 then
+                local chunk = table.concat(logQueue)
+                table.clear(logQueue)
+                pcall(appendfile, CFG.Folder .. "/remote_calls.jsonl", chunk)
+            end
+        end
     end)
 end
 
--- 2. Lightweight HUD indicator
+-- 3. HUD
 local lp = Players.LocalPlayer
 local gui = lp and lp:FindFirstChildOfClass("PlayerGui")
 local badge: TextLabel?
 if gui then
+    local oldHud = gui:FindFirstChild("AeroRoChessHud")
+    if oldHud then oldHud:Destroy() end
     local sg = Instance.new("ScreenGui")
     sg.Name = "AeroRoChessHud"
     sg.ResetOnSpawn = false
     sg.Parent = gui
+
     local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.fromOffset(240, 32)
+    lbl.Size = UDim2.fromOffset(260, 32)
     lbl.Position = UDim2.fromOffset(16, 16)
     lbl.BackgroundColor3 = Color3.fromRGB(18, 22, 28)
     lbl.TextColor3 = Color3.fromRGB(235, 245, 255)
     lbl.Font = Enum.Font.Code
-    lbl.TextSize = 14
-    lbl.Text = "AERO: armed | scanning..."
+    lbl.TextSize = 13
+    lbl.Text = "AERO: armed (fixed)"
     lbl.Parent = sg
     badge = lbl
 end
 
--- 3. Auto-discover square GuiObjects (a1..h8)
+-- 4. Auto-discover square GuiObjects + UCI poll
 local squareMap: { [string]: GuiObject } = {}
 local function refreshSquares()
     table.clear(squareMap)
@@ -106,15 +134,18 @@ local function refreshSquares()
     end
 end
 
-local function httpPostJson(url: string, payload: table): table?
+local function httpPostJson(url: string, payload: any): any
     local req = request or http_request or (syn and syn.request)
-    local body = HttpService:JSONEncode(payload)
-    if req then
-        local ok, res = pcall(req, { Url = url, Method = "POST", Headers = { ["Content-Type"] = "application/json" }, Body = body })
-        if ok and res and res.StatusCode == 200 then
-            local okJ, dec = pcall(HttpService.JSONDecode, HttpService, res.Body)
-            return okJ and dec or nil
-        end
+    if not req then return nil end
+    local ok, res = pcall(req, {
+        Url = url,
+        Method = "POST",
+        Headers = { ["Content-Type"] = "application/json" },
+        Body = jsonEncode(payload),
+    })
+    if ok and res and res.StatusCode == 200 then
+        local okJ, dec = pcall(HttpService.JSONDecode, HttpService, res.Body)
+        return okJ and dec or nil
     end
     return nil
 end
@@ -128,27 +159,21 @@ local function clickSq(sq: string)
     VirtualInputManager:SendMouseButtonEvent(c.X, c.Y, 0, false, game, 0)
 end
 
--- 4. Continuous loop
-local lastSig = ""
 task.spawn(function()
     while task.wait(CFG.PollSec) do
         refreshSquares()
         local count = 0
         for _ in pairs(squareMap) do count += 1 end
-        local sig = tostring(count) .. ":" .. tostring(workspace:GetServerTimeNow() // 2)
-        if sig ~= lastSig then
-            lastSig = sig
-            local fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
-            local data = httpPostJson(CFG.BridgeUrl, { fen = fen, movetime_ms = CFG.ThinkMs })
-            local best = data and data.bestmove or "bridge_offline"
-            if badge then
-                badge.Text = string.format("AERO: slots=%d | %s", count, tostring(best))
-            end
-            if CFG.AutoClick and type(best) == "string" and #best >= 4 then
-                clickSq(string.sub(best, 1, 2))
-                task.wait(0.05)
-                clickSq(string.sub(best, 3, 4))
-            end
+        local fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+        local data = httpPostJson(CFG.BridgeUrl, { fen = fen, movetime_ms = CFG.ThinkMs })
+        local best = (type(data) == "table" and data.bestmove) or "bridge_offline"
+        if badge then
+            badge.Text = string.format("AERO: slots=%d | %s", count, tostring(best))
+        end
+        if CFG.AutoClick and type(best) == "string" and #best >= 4 then
+            clickSq(string.sub(best, 1, 2))
+            task.wait(0.05)
+            clickSq(string.sub(best, 3, 4))
         end
     end
 end)
