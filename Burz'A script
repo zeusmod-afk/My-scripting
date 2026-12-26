@@ -1557,99 +1557,6 @@ local function teleportTo(character, root, position)
 	root.AssemblyAngularVelocity = Vector3.zero
 end
 
--- --------------------------------------------------- shared fly rig (camera + superman)
-
-local function collectFlyMotors(character)
-	local motors = {}
-	for _, desc in ipairs(character:GetDescendants()) do
-		if desc:IsA("Motor6D") then
-			local name = desc.Name
-			if name == "Neck"
-				or name == "RootJoint"
-				or name == "Left Shoulder" or name == "Right Shoulder"
-				or name == "Left Elbow" or name == "Right Elbow"
-				or name == "Left Hip" or name == "Right Hip"
-				or name == "LeftShoulder" or name == "RightShoulder"
-				or name == "LeftElbow" or name == "RightElbow"
-				or name == "LeftHip" or name == "RightHip" then
-				motors[name] = { motor = desc, baseTransform = desc.Transform }
-			end
-		end
-	end
-	return motors
-end
-
-local function setMotorTransform(motors, name, targetCf)
-	local entry = motors[name]
-	if entry and entry.motor and entry.motor.Parent then
-		entry.motor.Transform = entry.baseTransform * targetCf
-	end
-end
-
-local function resetFlyMotors(motors)
-	for _, entry in pairs(motors) do
-		if entry.motor and entry.motor.Parent then
-			pcall(function()
-				entry.motor.Transform = entry.baseTransform
-			end)
-		end
-	end
-end
-
-local function applySupermanPose(motors, moving, elapsed, pitchFactor)
-	local bob = math.sin(elapsed * 5.5) * 0.06
-	if not moving then
-		-- Tahap awal / hover: tangan menekuk di samping perut, kepala tetap menghadap ke depan
-		setMotorTransform(motors, "Neck", CFrame.Angles(0, 0, 0))
-		setMotorTransform(motors, "RootJoint", CFrame.new(0, bob * 0.3, 0))
-		setMotorTransform(motors, "Left Shoulder", CFrame.Angles(math.rad(-55), math.rad(28), math.rad(-18)))
-		setMotorTransform(motors, "Right Shoulder", CFrame.Angles(math.rad(-55), math.rad(-28), math.rad(18)))
-		setMotorTransform(motors, "Left Elbow", CFrame.Angles(math.rad(-88), 0, 0))
-		setMotorTransform(motors, "Right Elbow", CFrame.Angles(math.rad(-88), 0, 0))
-		setMotorTransform(motors, "LeftShoulder", CFrame.Angles(math.rad(-55), math.rad(28), math.rad(-18)))
-		setMotorTransform(motors, "RightShoulder", CFrame.Angles(math.rad(-55), math.rad(-28), math.rad(18)))
-		setMotorTransform(motors, "LeftElbow", CFrame.Angles(math.rad(-88), 0, 0))
-		setMotorTransform(motors, "RightElbow", CFrame.Angles(math.rad(-88), 0, 0))
-		setMotorTransform(motors, "Left Hip", CFrame.Angles(math.rad(6), 0, 0))
-		setMotorTransform(motors, "Right Hip", CFrame.Angles(math.rad(-6), 0, 0))
-		setMotorTransform(motors, "LeftHip", CFrame.Angles(math.rad(6), 0, 0))
-		setMotorTransform(motors, "RightHip", CFrame.Angles(math.rad(-6), 0, 0))
-		return
-	end
-
-	-- Sedang terbang: badan menghadap ke bawah (pitch ke depan), tangan lurus ke depan, kepala tetap ke depan
-	local headCounterPitch = -math.clamp(pitchFactor, math.rad(35), math.rad(82))
-	setMotorTransform(motors, "Neck", CFrame.Angles(headCounterPitch, 0, 0))
-	setMotorTransform(motors, "RootJoint", CFrame.new(0, 0, bob))
-	setMotorTransform(motors, "Left Shoulder", CFrame.Angles(math.rad(-88), 0, math.rad(-6)))
-	setMotorTransform(motors, "Right Shoulder", CFrame.Angles(math.rad(-88), 0, math.rad(6)))
-	setMotorTransform(motors, "Left Elbow", CFrame.Angles(0, 0, 0))
-	setMotorTransform(motors, "Right Elbow", CFrame.Angles(0, 0, 0))
-	setMotorTransform(motors, "LeftShoulder", CFrame.Angles(math.rad(-88), 0, math.rad(-6)))
-	setMotorTransform(motors, "RightShoulder", CFrame.Angles(math.rad(-88), 0, math.rad(6)))
-	setMotorTransform(motors, "LeftElbow", CFrame.Angles(0, 0, 0))
-	setMotorTransform(motors, "RightElbow", CFrame.Angles(0, 0, 0))
-	setMotorTransform(motors, "Left Hip", CFrame.Angles(math.rad(8 + math.sin(elapsed * 8) * 4), 0, 0))
-	setMotorTransform(motors, "Right Hip", CFrame.Angles(math.rad(8 - math.sin(elapsed * 8) * 4), 0, 0))
-	setMotorTransform(motors, "LeftHip", CFrame.Angles(math.rad(8 + math.sin(elapsed * 8) * 4), 0, 0))
-	setMotorTransform(motors, "RightHip", CFrame.Angles(math.rad(8 - math.sin(elapsed * 8) * 4), 0, 0))
-end
-
-local function computeFlyOrientation(cameraCFrame, moving, pitchRad)
-	local look = cameraCFrame.LookVector
-	local flatLook = Vector3.new(look.X, 0, look.Z)
-	if flatLook.Magnitude < 1e-4 then
-		flatLook = Vector3.new(0, 0, -1)
-	else
-		flatLook = flatLook.Unit
-	end
-	local baseLookCf = CFrame.lookAt(Vector3.zero, flatLook, Vector3.new(0, 1, 0))
-	if moving then
-		return baseLookCf * CFrame.Angles(-pitchRad, 0, 0)
-	end
-	return baseLookCf
-end
-
 -- ---------------------------------------------------------------------- pins
 
 do
@@ -2474,37 +2381,235 @@ local function makeSpeedFeature()
 	return feature
 end
 
-local cachedControls = nil
-
-local function getControls()
-	if cachedControls then
-		return cachedControls
+local function horizontalAxes(cf)
+	local fL = Vector3.new(cf.LookVector.X, 0, cf.LookVector.Z)
+	local fR = Vector3.new(cf.RightVector.X, 0, cf.RightVector.Z)
+	if fL.Magnitude > 0.001 then
+		fL = fL.Unit
+	else
+		local u = Vector3.new(cf.UpVector.X, 0, cf.UpVector.Z)
+		fL = u.Magnitude > 0.001 and u.Unit or Vector3.new(0, 0, -1)
 	end
-	local scripts = LocalPlayer:FindFirstChild("PlayerScripts")
-	local module = scripts and scripts:FindFirstChild("PlayerModule")
-	if not module then
-		return nil
+	if fR.Magnitude > 0.001 then
+		fR = fR.Unit
+	else
+		fR = fL:Cross(Vector3.new(0, 1, 0))
+		fR = fR.Magnitude > 0.001 and fR.Unit or Vector3.new(1, 0, 0)
 	end
-	local ok, controls = pcall(function()
-		return require(module):GetControls()
-	end)
-	if ok and controls then
-		cachedControls = controls
-	end
-	return cachedControls
+	return fL, fR
 end
 
-local function readMoveInput(humanoid, cameraCFrame)
-	local controls = getControls()
-	if controls then
-		local ok, vector = pcall(controls.GetMoveVector, controls)
-		if ok and vector then
-			return vector.X, -vector.Z
+local function cameraLookBasis(cameraCFrame, elapsed, moving, forwardAmt)
+	local look = cameraCFrame.LookVector
+	if look.Magnitude < 1e-4 then
+		look = Vector3.new(0, 0, -1)
+	else
+		look = look.Unit
+	end
+
+	local pitch = math.asin(math.clamp(look.Y, -1, 1))
+	local clampedPitch = math.clamp(pitch, -math.rad(72), math.rad(72))
+	local flatLook = Vector3.new(look.X, 0, look.Z)
+	if flatLook.Magnitude < 1e-4 then
+		flatLook = Vector3.new(0, 0, -1)
+	else
+		flatLook = flatLook.Unit
+	end
+
+	local yaw = math.atan2(-flatLook.X, -flatLook.Z)
+	local idleBob = moving and 0 or (math.sin(elapsed * 2.4) * 0.06)
+	local movePitch = moving and (clampedPitch * 0.65 - math.clamp(forwardAmt, -1, 1) * 0.12) or clampedPitch
+	local finalPitch = math.clamp(movePitch + idleBob, -math.rad(78), math.rad(78))
+
+	return CFrame.fromEulerAnglesYXZ(0, yaw, 0) * CFrame.Angles(finalPitch, 0, 0)
+end
+
+local function runFlightSession(featureId, slot, getTargetSpeed, requireExplicitSpeed)
+	if requireExplicitSpeed and not getTargetSpeed() then
+		notify("Fly V2", "Ketik speed dulu agar Fly V2 otomatis terbang")
+		Manager.set(featureId, false)
+		return
+	end
+
+	local character, humanoid, root = getParts(LocalPlayer)
+	if not character or not humanoid or not root then
+		notify("Fly", "Character belum siap")
+		Manager.set(featureId, false)
+		return
+	end
+
+	local active = Session.new()
+	slot.session = active
+
+	local animateScript = character:FindFirstChild("Animate")
+	local savedAnimateDisabled = false
+	if animateScript and animateScript:IsA("LocalScript") and not animateScript.Disabled then
+		savedAnimateDisabled = true
+		animateScript.Disabled = true
+	end
+
+	local savedAutoRotate = humanoid.AutoRotate
+	local savedPlatformStand = humanoid.PlatformStand
+	local mass = math.max(root.AssemblyMass, 1)
+	local vel = Vector3.zero
+	local elapsed = 0
+	local collide = {}
+
+	local function applyWallhack()
+		for _, part in ipairs(character:GetDescendants()) do
+			if part:IsA("BasePart") and part ~= root then
+				if collide[part] == nil then
+					collide[part] = part.CanCollide
+				end
+				if part.CanCollide then
+					part.CanCollide = false
+				end
+			end
 		end
 	end
-	local direction = humanoid.MoveDirection
-	local look = cameraCFrame.LookVector
-	return Pure.moveInput(direction.X, direction.Z, look.X, look.Z)
+
+	local initCamera = workspace.CurrentCamera
+	local initBasis = initCamera and cameraLookBasis(initCamera.CFrame, 0, false, 0)
+		or CFrame.lookAt(Vector3.zero, horizontalAxes(root.CFrame), Vector3.new(0, 1, 0))
+
+	local att = new("Attachment", { Name = "BurzaFlyAttachment" }, root)
+	local lv = new("LinearVelocity", {
+		Name = "BurzaFlyVelocity",
+		Attachment0 = att,
+		RelativeTo = Enum.ActuatorRelativeTo.World,
+		VelocityConstraintMode = Enum.VelocityConstraintMode.Vector,
+		ForceLimitMode = Enum.ForceLimitMode.Magnitude,
+		MaxForce = math.clamp(mass * 1600, 30000, 180000),
+		VectorVelocity = Vector3.zero,
+	}, root)
+	local ao = new("AlignOrientation", {
+		Name = "BurzaFlyAlign",
+		Mode = Enum.OrientationAlignmentMode.OneAttachment,
+		Attachment0 = att,
+		Responsiveness = 26,
+		MaxTorque = math.clamp(mass * 1400, 30000, 160000),
+		RigidityEnabled = false,
+		CFrame = initBasis,
+	}, root)
+
+	local function clearMovers()
+		if lv and lv.Parent then pcall(function() lv:Destroy() end) end
+		if ao and ao.Parent then pcall(function() ao:Destroy() end) end
+		if att and att.Parent then pcall(function() att:Destroy() end) end
+	end
+
+	local function restoreCollisions()
+		for part, value in pairs(collide) do
+			if part and part.Parent then
+				part.CanCollide = value
+			end
+		end
+	end
+
+	local function step(dt)
+		local currentCharacter, currentHumanoid, currentRoot = getParts(LocalPlayer)
+		if currentCharacter ~= character or not currentRoot then
+			notify("Fly", "Character hilang")
+			Manager.set(featureId, false)
+			return
+		end
+
+		local camera = workspace.CurrentCamera
+		if not camera then
+			return
+		end
+
+		elapsed = elapsed + dt
+		local cf = camera.CFrame
+		local fL, fR = horizontalAxes(cf)
+		local mv = currentHumanoid.MoveDirection
+		local forwardAmt = mv:Dot(fL)
+		local rightAmt = mv:Dot(fR)
+		local dir = cf.LookVector * forwardAmt + cf.RightVector * rightAmt
+		local moving = dir.Magnitude > Config.Fly.DeadZone
+		if moving then
+			dir = dir.Unit
+		else
+			dir = Vector3.zero
+		end
+
+		local rawSpeed = getTargetSpeed() or Config.Fly.DefaultSpeed
+		local targetSpeed = math.clamp(rawSpeed, Config.Speed.Min, Config.Speed.Max)
+		local bobY = Pure.flyAnimationOffset(
+			elapsed,
+			moving and math.clamp(forwardAmt + 0.65, -1, 1) or 0,
+			targetSpeed,
+			Config.Fly.BobAmplitude * 0.45,
+			Config.Fly.BobFrequency,
+			Config.Fly.PitchMaxRad
+		)
+
+		local desiredVel = moving and (dir * targetSpeed + Vector3.new(0, bobY * 6, 0)) or Vector3.zero
+		vel = vel:Lerp(desiredVel, math.clamp(dt * 12, 0, 1))
+		if vel.Y < -20 then
+			vel = Vector3.new(vel.X, -20, vel.Z)
+		end
+		lv.VectorVelocity = vel
+
+		local basis = cameraLookBasis(cf, elapsed, moving, forwardAmt)
+		ao.CFrame = ao.CFrame:Lerp(basis, math.clamp(dt * 18, 0, 1))
+
+		if currentRoot.AssemblyLinearVelocity.Y < -20 then
+			currentRoot.AssemblyLinearVelocity = Vector3.new(
+				currentRoot.AssemblyLinearVelocity.X,
+				-20,
+				currentRoot.AssemblyLinearVelocity.Z
+			)
+		end
+		if currentRoot.AssemblyAngularVelocity.Magnitude > 6 then
+			currentRoot.AssemblyAngularVelocity = Vector3.zero
+		end
+	end
+
+	applyWallhack()
+	root.AssemblyAngularVelocity = Vector3.zero
+	humanoid.PlatformStand = true
+
+	active:connect(RunService.Stepped, applyWallhack)
+	active:connect(RunService.Heartbeat, function(dt)
+		local ok, err = pcall(step, dt)
+		if not ok then
+			warn("[Burza] fly error: " .. tostring(err))
+			notify("Fly", "Dihentikan karena error")
+			Manager.set(featureId, false)
+		end
+	end)
+
+	active:onCleanup(function()
+		clearMovers()
+		restoreCollisions()
+		if root and root.Parent then
+			root.AssemblyAngularVelocity = Vector3.zero
+			local currentVel = root.AssemblyLinearVelocity
+			local clampedY = math.max(currentVel.Y, -12)
+			local horiz = Vector3.new(currentVel.X, 0, currentVel.Z)
+			if horiz.Magnitude > 38 then
+				horiz = horiz.Unit * 38
+			end
+			root.AssemblyLinearVelocity = Vector3.new(horiz.X, clampedY, horiz.Z)
+			local look = root.CFrame.LookVector
+			root.CFrame = CFrame.new(root.Position) * CFrame.Angles(0, math.atan2(-look.X, -look.Z), 0)
+		end
+		if humanoid and humanoid.Parent then
+			humanoid.AutoRotate = savedAutoRotate
+			humanoid.PlatformStand = savedPlatformStand
+			if humanoid.Health > 0 then
+				pcall(function()
+					humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+				end)
+			end
+		end
+		if savedAnimateDisabled and animateScript and animateScript.Parent then
+			pcall(function()
+				animateScript.Disabled = false
+			end)
+		end
+	end)
 end
 
 local function makeFlyFeature()
@@ -2518,104 +2623,9 @@ local function makeFlyFeature()
 	local slot = makeSessionSlot()
 
 	function feature.start()
-		local character, humanoid, root = getParts(LocalPlayer)
-		if not character or not humanoid or not root then
-			notify("Fly", "Your character is not ready")
-			Manager.set(feature.id, false)
-			return
-		end
-
-		local active = Session.new()
-		slot.session = active
-		local collide = {}
-		local motors = collectFlyMotors(character)
-		local anchorPos = root.Position
-		local elapsed = 0
-
-		local function noclip()
-			for _, part in ipairs(character:GetDescendants()) do
-				if part:IsA("BasePart") then
-					if collide[part] == nil then
-						collide[part] = part.CanCollide
-					end
-					if part.CanCollide then
-						part.CanCollide = false
-					end
-				end
-			end
-			local currentChar, _, currentRoot = getParts(LocalPlayer)
-			if currentChar == character and currentRoot then
-				currentRoot.AssemblyLinearVelocity = Vector3.zero
-				currentRoot.AssemblyAngularVelocity = Vector3.zero
-			end
-		end
-
-		local function step(dt)
-			local currentCharacter, currentHumanoid, currentRoot = getParts(LocalPlayer)
-			if currentCharacter ~= character or not currentRoot then
-				notify("Fly", "Your character is gone")
-				Manager.set(feature.id, false)
-				return
-			end
-			currentHumanoid:ChangeState(Enum.HumanoidStateType.Physics)
-			local camera = workspace.CurrentCamera
-			if not camera then
-				return
-			end
-			elapsed = elapsed + dt
-			local cameraCFrame = camera.CFrame
-			local look, rightVector = cameraCFrame.LookVector, cameraCFrame.RightVector
-			local right, forward = readMoveInput(currentHumanoid, cameraCFrame)
-			local vx, vy, vz = Pure.flyVelocity(right, forward, look.X, look.Y, look.Z,
-				rightVector.X, rightVector.Y, rightVector.Z, Speed.value or Config.Fly.DefaultSpeed,
-				Config.Fly.DeadZone)
-			local moving = (vx * vx + vy * vy + vz * vz) > 0.25
-
-			local bobY, pitch = Pure.flyAnimationOffset(
-				elapsed,
-				moving and 1 or 0,
-				Speed.value or Config.Fly.DefaultSpeed,
-				Config.Fly.BobAmplitude * 0.4,
-				Config.Fly.BobFrequency,
-				Config.Fly.PitchMaxRad
-			)
-			anchorPos = anchorPos + Vector3.new(vx * dt, (vy + bobY * 3) * dt, vz * dt)
-			currentRoot.AssemblyLinearVelocity = Vector3.zero
-			currentRoot.AssemblyAngularVelocity = Vector3.zero
-
-			local pitchRad = moving and math.clamp(math.abs(pitch) * 1.7 + math.rad(42), math.rad(45), math.rad(78)) or 0
-			local orientCf = computeFlyOrientation(cameraCFrame, moving, pitchRad)
-			currentRoot.CFrame = CFrame.new(anchorPos) * orientCf
-			applySupermanPose(motors, moving, elapsed, pitchRad)
-		end
-
-		noclip()
-		humanoid.AutoRotate = false
-		humanoid.PlatformStand = true
-		applySupermanPose(motors, false, 0, 0)
-
-		active:connect(RunService.Stepped, noclip)
-		active:connect(RunService.Heartbeat, function(dt)
-			local ok, err = pcall(step, dt)
-			if not ok then
-				warn("[Burza] fly error: " .. tostring(err))
-				notify("Fly", "Stopped because of an internal error")
-				Manager.set(feature.id, false)
-			end
-		end)
-		active:onCleanup(function()
-			resetFlyMotors(motors)
-			humanoid.AutoRotate = true
-			humanoid.PlatformStand = false
-			pcall(function()
-				humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
-			end)
-			for part, value in pairs(collide) do
-				if part.Parent then
-					part.CanCollide = value
-				end
-			end
-		end)
+		runFlightSession(feature.id, slot, function()
+			return Speed.value or Config.Fly.DefaultSpeed
+		end, false)
 	end
 
 	function feature.stop()
@@ -3598,216 +3608,16 @@ local function makeFlyV2Feature()
 		end
 	end
 
-	local function horizontalAxes(cf)
-		local fL = Vector3.new(cf.LookVector.X, 0, cf.LookVector.Z)
-		local fR = Vector3.new(cf.RightVector.X, 0, cf.RightVector.Z)
-		if fL.Magnitude > 0.001 then
-			fL = fL.Unit
-		else
-			local u = Vector3.new(cf.UpVector.X, 0, cf.UpVector.Z)
-			fL = u.Magnitude > 0.001 and u.Unit or Vector3.new(0, 0, -1)
-		end
-		if fR.Magnitude > 0.001 then
-			fR = fR.Unit
-		else
-			fR = fL:Cross(Vector3.new(0, 1, 0))
-			fR = fR.Magnitude > 0.001 and fR.Unit or Vector3.new(1, 0, 0)
-		end
-		return fL, fR
-	end
-
 	function feature.start()
 		if not flyV2Speed then
 			local parsed = Pure.parseSpeed(feature.input.read(), Config.Speed.Min, Config.Speed.Max)
 			if parsed then
 				flyV2Speed = parsed
-			else
-				notify("Fly V2", "Ketik speed dulu agar Fly V2 otomatis terbang")
-				Manager.set(feature.id, false)
-				return
 			end
 		end
-
-		local character, humanoid, root = getParts(LocalPlayer)
-		if not character or not humanoid or not root then
-			notify("Fly V2", "Character belum siap")
-			Manager.set(feature.id, false)
-			return
-		end
-
-		local active = Session.new()
-		slot.session = active
-
-		local animateScript = character:FindFirstChild("Animate")
-		local savedAnimateDisabled = false
-		if animateScript and animateScript:IsA("LocalScript") and not animateScript.Disabled then
-			savedAnimateDisabled = true
-			animateScript.Disabled = true
-		end
-
-		local savedAutoRotate = humanoid.AutoRotate
-		local savedPlatformStand = humanoid.PlatformStand
-		local mass = math.max(root.AssemblyMass, 1)
-		local motors = collectFlyMotors(character)
-		local flyLook = horizontalAxes(root.CFrame)
-		local vel = Vector3.zero
-		local elapsed = 0
-		local collide = {}
-
-		local function applyWallhack()
-			for _, part in ipairs(character:GetDescendants()) do
-				if part:IsA("BasePart") and part ~= root then
-					if collide[part] == nil then
-						collide[part] = part.CanCollide
-					end
-					if part.CanCollide then
-						part.CanCollide = false
-					end
-				end
-			end
-		end
-
-		local att = new("Attachment", { Name = "BurzaFlyV2Attachment" }, root)
-		local lv = new("LinearVelocity", {
-			Name = "BurzaFlyV2Velocity",
-			Attachment0 = att,
-			RelativeTo = Enum.ActuatorRelativeTo.World,
-			VelocityConstraintMode = Enum.VelocityConstraintMode.Vector,
-			ForceLimitMode = Enum.ForceLimitMode.Magnitude,
-			MaxForce = math.clamp(mass * 1600, 30000, 180000),
-			VectorVelocity = Vector3.zero,
-		}, root)
-		local ao = new("AlignOrientation", {
-			Name = "BurzaFlyV2Align",
-			Mode = Enum.OrientationAlignmentMode.OneAttachment,
-			Attachment0 = att,
-			Responsiveness = 24,
-			MaxTorque = math.clamp(mass * 1200, 25000, 120000),
-			RigidityEnabled = false,
-			CFrame = computeFlyOrientation(workspace.CurrentCamera and workspace.CurrentCamera.CFrame or CFrame.lookAt(Vector3.zero, flyLook), false, 0),
-		}, root)
-
-		local function clearMovers()
-			if lv and lv.Parent then pcall(function() lv:Destroy() end) end
-			if ao and ao.Parent then pcall(function() ao:Destroy() end) end
-			if att and att.Parent then pcall(function() att:Destroy() end) end
-		end
-
-		local function restoreCollisions()
-			for part, value in pairs(collide) do
-				if part and part.Parent then
-					part.CanCollide = value
-				end
-			end
-		end
-
-		local function step(dt)
-			local currentCharacter, currentHumanoid, currentRoot = getParts(LocalPlayer)
-			if currentCharacter ~= character or not currentRoot then
-				notify("Fly V2", "Character hilang")
-				Manager.set(feature.id, false)
-				return
-			end
-
-			local camera = workspace.CurrentCamera
-			if not camera then
-				return
-			end
-
-			elapsed = elapsed + dt
-			local cf = camera.CFrame
-			local fL, fR = horizontalAxes(cf)
-			local mv = currentHumanoid.MoveDirection
-			local forwardAmt = mv:Dot(fL)
-			local dir = cf.LookVector * forwardAmt + cf.RightVector * mv:Dot(fR)
-			local moving = dir.Magnitude > 0.05
-			if moving then
-				dir = dir.Unit
-			else
-				dir = Vector3.zero
-			end
-
-			local targetSpeed = math.min(flyV2Speed or Config.Fly.DefaultSpeed, Config.Speed.Max)
-			local bobY, pitch = Pure.flyAnimationOffset(
-				elapsed,
-				moving and math.clamp(forwardAmt + 0.65, -1, 1) or 0,
-				targetSpeed,
-				Config.Fly.BobAmplitude * 0.45,
-				Config.Fly.BobFrequency,
-				Config.Fly.PitchMaxRad
-			)
-
-			local desiredVel = moving and (dir * targetSpeed + Vector3.new(0, bobY * 6, 0)) or Vector3.zero
-			vel = vel:Lerp(desiredVel, math.clamp(dt * 12, 0, 1))
-			if vel.Y < -20 then
-				vel = Vector3.new(vel.X, -20, vel.Z)
-			end
-			lv.VectorVelocity = vel
-
-			local pitchRad = moving and math.clamp(math.abs(pitch) * 1.7 + math.rad(42), math.rad(45), math.rad(78)) or 0
-			ao.CFrame = computeFlyOrientation(cf, moving, pitchRad)
-			applySupermanPose(motors, moving, elapsed, pitchRad)
-
-			if currentRoot.AssemblyLinearVelocity.Y < -20 then
-				currentRoot.AssemblyLinearVelocity = Vector3.new(
-					currentRoot.AssemblyLinearVelocity.X,
-					-20,
-					currentRoot.AssemblyLinearVelocity.Z
-				)
-			end
-			if currentRoot.AssemblyAngularVelocity.Magnitude > 6 then
-				currentRoot.AssemblyAngularVelocity = Vector3.zero
-			end
-		end
-
-		applyWallhack()
-		root.AssemblyAngularVelocity = Vector3.zero
-		humanoid.AutoRotate = false
-		humanoid.PlatformStand = true
-		applySupermanPose(motors, false, 0, 0)
-
-		active:connect(RunService.Stepped, applyWallhack)
-		active:connect(RunService.Heartbeat, function(dt)
-			local ok, err = pcall(step, dt)
-			if not ok then
-				warn("[Burza] fly v2 error: " .. tostring(err))
-				notify("Fly V2", "Dihentikan karena error")
-				Manager.set(feature.id, false)
-			end
-		end)
-
-		active:onCleanup(function()
-			clearMovers()
-			resetFlyMotors(motors)
-			restoreCollisions()
-			if root and root.Parent then
-				root.AssemblyAngularVelocity = Vector3.zero
-				local currentVel = root.AssemblyLinearVelocity
-				local clampedY = math.max(currentVel.Y, -12)
-				local horiz = Vector3.new(currentVel.X, 0, currentVel.Z)
-				if horiz.Magnitude > 38 then
-					horiz = horiz.Unit * 38
-				end
-				root.AssemblyLinearVelocity = Vector3.new(horiz.X, clampedY, horiz.Z)
-				local camera = workspace.CurrentCamera
-				local look = camera and camera.CFrame.LookVector or root.CFrame.LookVector
-				root.CFrame = CFrame.new(root.Position) * CFrame.Angles(0, math.atan2(-look.X, -look.Z), 0)
-			end
-			if humanoid and humanoid.Parent then
-				humanoid.AutoRotate = savedAutoRotate
-				humanoid.PlatformStand = savedPlatformStand
-				if humanoid.Health > 0 then
-					pcall(function()
-						humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
-					end)
-				end
-			end
-			if savedAnimateDisabled and animateScript and animateScript.Parent then
-				pcall(function()
-					animateScript.Disabled = false
-				end)
-			end
-		end)
+		runFlightSession(feature.id, slot, function()
+			return flyV2Speed
+		end, true)
 	end
 
 	function feature.stop()
@@ -4636,7 +4446,7 @@ track(recGreenBtn.Activated:Connect(function()
 			activeRecordedKeys[input.KeyCode] = true
 		elseif input.UserInputType == Enum.UserInputType.MouseButton1 then
 			activeRecordedMouse[0] = input.Position
-		elseif input.UserInputType.MouseButton2 then
+		elseif input.UserInputType == Enum.UserInputType.MouseButton2 then
 			activeRecordedMouse[1] = input.Position
 		end
 	end)
