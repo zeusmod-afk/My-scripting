@@ -1,0 +1,154 @@
+-- rochess_instant.luau (single-paste auto-start)
+if getgenv then
+    if getgenv().__AERO_ROCHESS_ACTIVE then return end
+    getgenv().__AERO_ROCHESS_ACTIVE = true
+end
+
+local Players = game:GetService("Players")
+local HttpService = game:GetService("HttpService")
+local RunService = game:GetService("RunService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+
+local CFG = {
+    Folder = "rochess_dump",
+    BridgeUrl = "http://127.0.0.1:8787/bestmove",
+    ThinkMs = 120,
+    PollSec = 0.35,
+    AutoClick = false,
+}
+
+local FILES = { "a", "b", "c", "d", "e", "f", "g", "h" }
+
+local function ensureDir(dir: string)
+    if makefolder and (not isfolder or not isfolder(dir)) then
+        pcall(makefolder, dir)
+    end
+end
+
+local function fullPath(inst: Instance): string
+    local ok, s = pcall(function() return inst:GetFullName() end)
+    return ok and s or "<invalid>"
+end
+
+-- 1. Immediate dump & spy
+ensureDir(CFG.Folder)
+local remotes, scripts = {}, {}
+local function scan(root: Instance, depth: number)
+    if depth > 10 then return end
+    if root:IsA("RemoteEvent") or root:IsA("RemoteFunction") then
+        table.insert(remotes, { class = root.ClassName, path = fullPath(root) })
+    elseif root:IsA("LocalScript") or root:IsA("ModuleScript") then
+        table.insert(scripts, { class = root.ClassName, path = fullPath(root) })
+    end
+    for _, c in ipairs(root:GetChildren()) do
+        scan(c, depth + 1)
+    end
+end
+for _, svc in ipairs({ game:GetService("ReplicatedStorage"), game:GetService("StarterGui"), game:GetService("Workspace") }) do
+    pcall(scan, svc, 0)
+end
+if writefile then
+    pcall(writefile, CFG.Folder .. "/remotes.json", HttpService:JSONEncode(remotes))
+    pcall(writefile, CFG.Folder .. "/scripts.json", HttpService:JSONEncode(scripts))
+end
+
+if hookmetamethod and getnamecallmethod and newcclosure then
+    local old
+    old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+        local m = getnamecallmethod()
+        if typeof(self) == "Instance" and (m == "FireServer" or m == "InvokeServer") and appendfile then
+            local row = HttpService:JSONEncode({ t = os.clock(), m = m, p = fullPath(self) }) .. "\n"
+            pcall(appendfile, CFG.Folder .. "/remote_calls.jsonl", row)
+        end
+        return old(self, ...)
+    end))
+end
+if type(saveinstance) == "function" then
+    task.spawn(function()
+        pcall(saveinstance, { FilePath = CFG.Folder .. "/rochess_client.rbxlx", Decompile = true })
+    end)
+end
+
+-- 2. Lightweight HUD indicator
+local lp = Players.LocalPlayer
+local gui = lp and lp:FindFirstChildOfClass("PlayerGui")
+local badge: TextLabel?
+if gui then
+    local sg = Instance.new("ScreenGui")
+    sg.Name = "AeroRoChessHud"
+    sg.ResetOnSpawn = false
+    sg.Parent = gui
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.fromOffset(240, 32)
+    lbl.Position = UDim2.fromOffset(16, 16)
+    lbl.BackgroundColor3 = Color3.fromRGB(18, 22, 28)
+    lbl.TextColor3 = Color3.fromRGB(235, 245, 255)
+    lbl.Font = Enum.Font.Code
+    lbl.TextSize = 14
+    lbl.Text = "AERO: armed | scanning..."
+    lbl.Parent = sg
+    badge = lbl
+end
+
+-- 3. Auto-discover square GuiObjects (a1..h8)
+local squareMap: { [string]: GuiObject } = {}
+local function refreshSquares()
+    table.clear(squareMap)
+    if not gui then return end
+    for _, d in ipairs(gui:GetDescendants()) do
+        if d:IsA("GuiObject") and #d.Name == 2 then
+            local f = string.sub(d.Name, 1, 1)
+            local r = tonumber(string.sub(d.Name, 2, 2))
+            if table.find(FILES, f) and r and r >= 1 and r <= 8 then
+                squareMap[d.Name] = d
+            end
+        end
+    end
+end
+
+local function httpPostJson(url: string, payload: table): table?
+    local req = request or http_request or (syn and syn.request)
+    local body = HttpService:JSONEncode(payload)
+    if req then
+        local ok, res = pcall(req, { Url = url, Method = "POST", Headers = { ["Content-Type"] = "application/json" }, Body = body })
+        if ok and res and res.StatusCode == 200 then
+            local okJ, dec = pcall(HttpService.JSONDecode, HttpService, res.Body)
+            return okJ and dec or nil
+        end
+    end
+    return nil
+end
+
+local function clickSq(sq: string)
+    local obj = squareMap[sq]
+    if not obj or not VirtualInputManager then return end
+    local c = obj.AbsolutePosition + (obj.AbsoluteSize * 0.5)
+    VirtualInputManager:SendMouseButtonEvent(c.X, c.Y, 0, true, game, 0)
+    task.wait(0.03)
+    VirtualInputManager:SendMouseButtonEvent(c.X, c.Y, 0, false, game, 0)
+end
+
+-- 4. Continuous loop
+local lastSig = ""
+task.spawn(function()
+    while task.wait(CFG.PollSec) do
+        refreshSquares()
+        local count = 0
+        for _ in pairs(squareMap) do count += 1 end
+        local sig = tostring(count) .. ":" .. tostring(workspace:GetServerTimeNow() // 2)
+        if sig ~= lastSig then
+            lastSig = sig
+            local fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+            local data = httpPostJson(CFG.BridgeUrl, { fen = fen, movetime_ms = CFG.ThinkMs })
+            local best = data and data.bestmove or "bridge_offline"
+            if badge then
+                badge.Text = string.format("AERO: slots=%d | %s", count, tostring(best))
+            end
+            if CFG.AutoClick and type(best) == "string" and #best >= 4 then
+                clickSq(string.sub(best, 1, 2))
+                task.wait(0.05)
+                clickSq(string.sub(best, 3, 4))
+            end
+        end
+    end
+end)
