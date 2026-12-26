@@ -1,4 +1,4 @@
--- RoChess 64-Tile Scanner + Arrow & Win% Overlay (Luau Executor)
+-- RoChess Arrow Overlay Diagnostic & Fallback Patch (Luau Executor)
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -7,326 +7,179 @@ local UserInputService = game:GetService("UserInputService")
 local LocalPlayer = Players.LocalPlayer
 local Camera = workspace.CurrentCamera
 
-local Config = {
-    RefreshInterval = 0.65,
-    TopArrows = 3,
-    FlipBoard = false,          -- true jika kamu main Hitam (bawah = rank 1/8 sesuai orientasi)
+local DiagConfig = {
+    BoardRootNames = {"Board", "ChessBoard", "GameBoard", "Tiles", "Chess"},
+    RefreshInterval = 0.75,
+    FlipBoard = false,
     ToggleKey = Enum.KeyCode.F7,
-    BoardRootNames = {"Board", "ChessBoard", "GameBoard", "Tiles"},
-    PieceContainerNames = {"Pieces", "ChessPieces", "BoardPieces"},
-    Colors = {
-        Best = Color3.fromRGB(0, 230, 118),
-        Second = Color3.fromRGB(255, 214, 0),
-        Third = Color3.fromRGB(64, 196, 255),
-        Text = Color3.fromRGB(255, 255, 255),
-    }
+    ForceFallbackGrid = false, -- true jika ingin paksa pakai 4 sudut papan
 }
 
-local FILES = {"a","b","c","d","e","f","g","h"}
-local P, N, B, R, Q, K = 1, 2, 3, 4, 5, 6
-local WHITE, BLACK = 1, -1
-local VAL = {[P]=100,[N]=320,[B]=330,[R]=500,[Q]=900,[K]=20000}
-
-local function sqToCoord(sq) -- sq 1..64 (1=a8, 64=h1)
-    local r = math.floor((sq - 1) / 8)
-    local c = (sq - 1) % 8
-    return r, c
+local function getDrawingFactory()
+    if typeof(Drawing) == "table" and typeof(Drawing.new) == "function" then
+        return Drawing.new
+    end
+    if typeof(getgenv) == "function" then
+        local env = getgenv()
+        if env and typeof(env.Drawing) == "table" and typeof(env.Drawing.new) == "function" then
+            return env.Drawing.new
+        end
+    end
+    return nil
 end
 
-local function sqName(sq)
-    local r, c = sqToCoord(sq)
-    return FILES[c + 1] .. tostring(8 - r)
-end
+local drawingNew = getDrawingFactory()
+print("[Aero-Diag] Drawing.new available:", drawingNew ~= nil)
 
--- Drawing helpers (executor Drawing API)
-local hasDrawing = (typeof(Drawing) == "table" and typeof(Drawing.new) == "function")
-local arrowPool = {}
-
-local function newArrowSet()
-    if not hasDrawing then return nil end
-    local line = Drawing.new("Line")
-    line.Thickness = 4
-    line.Transparency = 0.92
-    line.Visible = false
-
-    local head = Drawing.new("Triangle")
-    head.Filled = true
-    head.Transparency = 0.95
-    head.Visible = false
-
-    local label = Drawing.new("Text")
-    label.Size = 16
-    label.Center = true
-    label.Outline = true
-    label.Transparency = 1
-    label.Visible = false
-
-    return {line = line, head = head, label = label}
-end
-
-for i = 1, Config.TopArrows do
-    arrowPool[i] = newArrowSet()
-end
-
-local function hideAllArrows()
-    for _, set in ipairs(arrowPool) do
-        if set then
-            set.line.Visible = false
-            set.head.Visible = false
-            set.label.Visible = false
+local function dumpBoardCandidates()
+    print("[Aero-Diag] --- Workspace Board Scan ---")
+    for _, name in ipairs(DiagConfig.BoardRootNames) do
+        local root = workspace:FindFirstChild(name, true)
+        if root then
+            local parts = 0
+            local models = 0
+            for _, d in ipairs(root:GetDescendants()) do
+                if d:IsA("BasePart") then parts += 1 end
+                if d:IsA("Model") then models += 1 end
+            end
+            print(string.format("[Aero-Diag] Match '%s' -> %s (BaseParts=%d, Models=%d)",
+                name, root:GetFullName(), parts, models))
         end
     end
 end
 
-local function drawArrow(idx, p1, p2, pct, color)
-    local set = arrowPool[idx]
-    if not set then return end
+dumpBoardCandidates()
 
-    local dir = p2 - p1
-    local len = dir.Magnitude
-    if len < 4 then
-        set.line.Visible = false
-        set.head.Visible = false
-        set.label.Visible = false
-        return
-    end
+-- Fallback visual: ScreenGui panah jika Drawing API tidak ada
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+local fallbackGui = Instance.new("ScreenGui")
+fallbackGui.Name = "AeroArrowFallbackGui"
+fallbackGui.ResetOnSpawn = false
+fallbackGui.IgnoreGuiInset = true
+fallbackGui.Parent = PlayerGui
 
-    local unit = dir / len
-    local perp = Vector2.new(-unit.Y, unit.X)
-    local tip = p2 - unit * 6
-    local base = tip - unit * 18
+local fallbackLine = Instance.new("Frame")
+fallbackLine.AnchorPoint = Vector2.new(0, 0.5)
+fallbackLine.BackgroundColor3 = Color3.fromRGB(0, 230, 118)
+fallbackLine.BorderSizePixel = 0
+fallbackLine.Visible = false
+fallbackLine.Parent = fallbackGui
 
-    set.line.From = p1
-    set.line.To = base
-    set.line.Color = color
-    set.line.Thickness = (idx == 1) and 5 or 3
-    set.line.Visible = true
+local fallbackTag = Instance.new("TextLabel")
+fallbackTag.Size = UDim2.fromOffset(120, 22)
+fallbackTag.BackgroundColor3 = Color3.fromRGB(15, 18, 24)
+fallbackTag.TextColor3 = Color3.fromRGB(0, 230, 118)
+fallbackTag.Font = Enum.Font.Code
+fallbackTag.TextSize = 13
+fallbackTag.Visible = false
+fallbackTag.Parent = fallbackGui
 
-    set.head.PointA = tip
-    set.head.PointB = base + perp * 9
-    set.head.PointC = base - perp * 9
-    set.head.Color = color
-    set.head.Visible = true
-
-    local mid = (p1 + p2) * 0.5 + perp * 14
-    set.label.Position = mid
-    set.label.Text = string.format("#%d %.0f%%", idx, pct)
-    set.label.Color = color
-    set.label.Visible = true
+local dLine = drawingNew and drawingNew("Line") or nil
+local dText = drawingNew and drawingNew("Text") or nil
+if dLine then
+    dLine.Thickness = 5
+    dLine.Transparency = 0.95
+    dLine.Visible = false
+end
+if dText then
+    dText.Size = 16
+    dText.Center = true
+    dText.Outline = true
+    dText.Visible = false
 end
 
--- 64-Tile Scanner (3-layer fallback)
-local function classifyPieceName(name)
-    local s = string.lower(name)
-    local color = nil
-    if string.find(s, "white") or string.find(s, "w_") or string.sub(s, 1, 1) == "w" then
-        color = WHITE
-    elseif string.find(s, "black") or string.find(s, "b_") or string.sub(s, 1, 1) == "b" then
-        color = BLACK
-    end
-    if not color then return 0 end
-
-    if string.find(s, "pawn") then return P * color end
-    if string.find(s, "knight") or string.find(s, "horse") then return N * color end
-    if string.find(s, "bishop") then return B * color end
-    if string.find(s, "rook") or string.find(s, "castle") then return R * color end
-    if string.find(s, "queen") then return Q * color end
-    if string.find(s, "king") then return K * color end
-    return 0
-end
-
-local function scanBoard64()
-    local tileParts = table.create(64)
-    local squares = table.create(64, 0)
-
-    -- 1. Cari root papan
-    local boardRoot = nil
-    for _, name in ipairs(Config.BoardRootNames) do
-        local found = workspace:FindFirstChild(name, true)
-        if found then boardRoot = found; break end
-    end
-
-    -- 2. Kumpulkan kandidat tile BasePart
-    local candidates = {}
-    local searchRoot = boardRoot or workspace
-    for _, d in ipairs(searchRoot:GetDescendants()) do
-        if d:IsA("BasePart") then
-            local f = d:GetAttribute("File") or d:GetAttribute("Col")
-            local r = d:GetAttribute("Rank") or d:GetAttribute("Row")
-            if f and r then
-                local c = table.find(FILES, string.lower(tostring(f)))
-                local row = 8 - tonumber(r)
-                if c and row and row >= 0 and row < 8 then
-                    tileParts[row * 8 + c + 1] = d
+local function findTilesExact64()
+    local bestRoot = nil
+    local bestParts = {}
+    for _, inst in ipairs(workspace:GetDescendants()) do
+        if inst:IsA("Model") or inst:IsA("Folder") then
+            local n = string.lower(inst.Name)
+            if string.find(n, "board") or string.find(n, "tile") or string.find(n, "chess") then
+                local pts = {}
+                for _, d in ipairs(inst:GetDescendants()) do
+                    if d:IsA("BasePart") and (d:GetAttribute("File") or d:GetAttribute("Rank") or d.Size.Y < 2.5) then
+                        table.insert(pts, d)
+                    end
                 end
-            else
-                table.insert(candidates, d)
-            end
-        end
-    end
-
-    -- Fallback spasial: jika tidak ada atribut, ambil 64 part paling seragam ukurannya
-    local mappedCount = 0
-    for i = 1, 64 do if tileParts[i] then mappedCount += 1 end end
-
-    if mappedCount < 64 and #candidates >= 64 then
-        table.sort(candidates, function(a, b)
-            if math.abs(a.Position.Z - b.Position.Z) > 0.25 then
-                return a.Position.Z < b.Position.Z
-            end
-            return a.Position.X < b.Position.X
-        end)
-        local slice = {}
-        for i = 1, 64 do slice[i] = candidates[i] end
-        -- Kelompokkan 8 baris (Z) lalu urutkan kolom (X)
-        table.sort(slice, function(a, b) return a.Position.Z < b.Position.Z end)
-        for row = 0, 7 do
-            local rowParts = {}
-            for col = 1, 8 do rowParts[col] = slice[row * 8 + col] end
-            table.sort(rowParts, function(a, b) return a.Position.X < b.Position.X end)
-            for col = 0, 7 do
-                local sq = (Config.FlipBoard and ((7 - row) * 8 + (7 - col)) or (row * 8 + col)) + 1
-                tileParts[sq] = rowParts[col + 1]
-            end
-        end
-    end
-
-    -- 3. Deteksi bidak di atas tiap kotak via bounding box overlap
-    local overlap = OverlapParams.new()
-    overlap.FilterType = Enum.RaycastFilterType.Exclude
-    overlap.FilterDescendantsInstances = {LocalPlayer.Character}
-
-    for sq = 1, 64 do
-        local part = tileParts[sq]
-        if part then
-            local boxSize = Vector3.new(part.Size.X * 0.75, part.Size.Y + 6, part.Size.Z * 0.75)
-            local hits = workspace:GetPartBoundsInBox(part.CFrame + Vector3.new(0, 3, 0), boxSize, overlap)
-            for _, h in ipairs(hits) do
-                if h ~= part then
-                    local code = classifyPieceName(h.Name)
-                    if code == 0 and h.Parent then
-                        code = classifyPieceName(h.Parent.Name)
-                    end
-                    if code ~= 0 then
-                        squares[sq] = code
-                        break
-                    end
+                if #pts >= 64 and (#bestParts == 0 or #pts < #bestParts) then
+                    bestRoot = inst
+                    bestParts = pts
                 end
             end
         end
     end
-
-    return tileParts, squares
+    if bestRoot then
+        print(string.format("[Aero-Diag] Selected root: %s (candidates=%d)", bestRoot:GetFullName(), #bestParts))
+    else
+        print("[Aero-Diag] WARN: No container with >=64 tile BaseParts found.")
+    end
+    return bestParts
 end
 
--- Kandidat langkah + skor softmax (%)
-local function scoreCandidates(squares, side)
-    local candidates = {}
-    for frm = 1, 64 do
-        local p = squares[frm]
-        if p ~= 0 and (p > 0) == (side == WHITE) then
-            local pt = math.abs(p)
-            local r, c = sqToCoord(frm)
-            local targets = {}
-            if pt == P then
-                local dir = (side == WHITE) and -1 or 1
-                for _, dc in ipairs({-1, 0, 1}) do
-                    local nr, nc = r + dir, c + dc
-                    if nr >= 0 and nr < 8 and nc >= 0 and nc < 8 then
-                        table.insert(targets, nr * 8 + nc + 1)
-                    end
-                end
-            elseif pt == N then
-                for _, d in ipairs({{-2,-1},{-2,1},{-1,-2},{-1,2},{1,-2},{1,2},{2,-1},{2,1}}) do
-                    local nr, nc = r + d[1], c + d[2]
-                    if nr >= 0 and nr < 8 and nc >= 0 and nc < 8 then
-                        table.insert(targets, nr * 8 + nc + 1)
-                    end
-                end
-            else
-                for _, d in ipairs({{-1,0},{1,0},{0,-1},{0,1},{-1,-1},{-1,1},{1,-1},{1,1}}) do
-                    local nr, nc = r + d[1], c + d[2]
-                    if nr >= 0 and nr < 8 and nc >= 0 and nc < 8 then
-                        table.insert(targets, nr * 8 + nc + 1)
-                    end
-                end
-            end
-
-            for _, to in ipairs(targets) do
-                local t = squares[to]
-                if t == 0 or (t > 0) ~= (side == WHITE) then
-                    local sc = 0
-                    if t ~= 0 then sc += VAL[math.abs(t)] * 2 end
-                    local tr, tc = sqToCoord(to)
-                    sc += (7 - math.abs(tr - 3.5) - math.abs(tc - 3.5)) * 18
-                    table.insert(candidates, {frm = frm, to = to, score = sc})
-                end
-            end
-        end
-    end
-
-    table.sort(candidates, function(a, b) return a.score > b.score end)
-    local top = {}
-    local temp = 140.0
-    local maxSc = (candidates[1] and candidates[1].score) or 0
-    local sumExp = 0
-    for i = 1, math.min(Config.TopArrows, #candidates) do
-        local e = math.exp((candidates[i].score - maxSc) / temp)
-        top[i] = {frm = candidates[i].frm, to = candidates[i].to, expV = e}
-        sumExp += e
-    end
-    for _, item in ipairs(top) do
-        item.pct = (sumExp > 0) and (item.expV / sumExp * 100) or 0
-    end
-    return top
-end
-
+local cachedTiles = findTilesExact64()
 local enabled = true
-local activeTop = {}
-local activeTiles = {}
 
 UserInputService.InputBegan:Connect(function(inp, gp)
-    if not gp and inp.KeyCode == Config.ToggleKey then
+    if not gp and inp.KeyCode == DiagConfig.ToggleKey then
         enabled = not enabled
-        if not enabled then hideAllArrows() end
+        if dLine then dLine.Visible = false end
+        if dText then dText.Visible = false end
+        fallbackLine.Visible = false
+        fallbackTag.Visible = false
+        print("[Aero-Diag] Enabled:", enabled)
     end
 end)
 
-task.spawn(function()
-    while true do
-        if enabled then
-            local tiles, squares = scanBoard64()
-            activeTiles = tiles
-            activeTop = scoreCandidates(squares, Config.FlipBoard and BLACK or WHITE)
-        end
-        task.wait(Config.RefreshInterval)
-    end
-end)
-
+local lastLog = 0
 RunService.RenderStepped:Connect(function()
     Camera = workspace.CurrentCamera
-    if not enabled or not Camera or not hasDrawing then
-        hideAllArrows()
+    if not enabled or not Camera or #cachedTiles < 2 then
         return
     end
 
-    local palette = {Config.Colors.Best, Config.Colors.Second, Config.Colors.Third}
-    for i = 1, Config.TopArrows do
-        local item = activeTop[i]
-        local pFrom = item and activeTiles[item.frm]
-        local pTo = item and activeTiles[item.to]
-        if pFrom and pTo then
-            local s1, v1 = Camera:WorldToViewportPoint(pFrom.Position + Vector3.new(0, 0.35, 0))
-            local s2, v2 = Camera:WorldToViewportPoint(pTo.Position + Vector3.new(0, 0.35, 0))
-            if v1 and v2 then
-                drawArrow(i, Vector2.new(s1.X, s1.Y), Vector2.new(s2.X, s2.Y), item.pct, palette[i] or Config.Colors.Text)
-            else
-                local set = arrowPool[i]
-                if set then set.line.Visible = false; set.head.Visible = false; set.label.Visible = false end
-            end
-        else
-            local set = arrowPool[i]
-            if set then set.line.Visible = false; set.head.Visible = false; set.label.Visible = false end
-        end
+    local pFrom = cachedTiles[1]
+    local pTo = cachedTiles[math.min(#cachedTiles, 10)]
+    local s1, v1 = Camera:WorldToViewportPoint(pFrom.Position + Vector3.new(0, 0.5, 0))
+    local s2, v2 = Camera:WorldToViewportPoint(pTo.Position + Vector3.new(0, 0.5, 0))
+
+    local now = os.clock()
+    if now - lastLog > 3.0 then
+        lastLog = now
+        print(string.format("[Aero-Diag] tiles=%d v1=%s v2=%s draw=%s",
+            #cachedTiles, tostring(v1), tostring(v2), tostring(dLine ~= nil)))
+    end
+
+    if not (v1 and v2) then
+        if dLine then dLine.Visible = false end
+        if dText then dText.Visible = false end
+        fallbackLine.Visible = false
+        fallbackTag.Visible = false
+        return
+    end
+
+    local a = Vector2.new(s1.X, s1.Y)
+    local b = Vector2.new(s2.X, s2.Y)
+    local delta = b - a
+    local dist = delta.Magnitude
+
+    if dLine and dText then
+        dLine.From = a
+        dLine.To = b
+        dLine.Color = Color3.fromRGB(0, 230, 118)
+        dLine.Visible = true
+
+        dText.Position = (a + b) * 0.5
+        dText.Text = "TEST 100%"
+        dText.Color = Color3.fromRGB(255, 255, 255)
+        dText.Visible = true
+    else
+        fallbackLine.Position = UDim2.fromOffset(a.X, a.Y)
+        fallbackLine.Size = UDim2.fromOffset(dist, 4)
+        fallbackLine.Rotation = math.deg(math.atan2(delta.Y, delta.X))
+        fallbackLine.Visible = true
+
+        fallbackTag.Position = UDim2.fromOffset((a.X + b.X) * 0.5 - 60, (a.Y + b.Y) * 0.5 - 24)
+        fallbackTag.Text = "TEST 100%"
+        fallbackTag.Visible = true
     end
 end)
