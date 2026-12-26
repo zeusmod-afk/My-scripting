@@ -32,7 +32,7 @@ end
 -- ------------------------------------------------------------------ config
 
 local Config = {
-	Version = "0.5.2",
+	Version = "0.5.3",
 	GuiName = "BurzaHub",
 	SingletonKey = "__BurzaHub",
 	DragThreshold = 6,
@@ -118,6 +118,7 @@ local Config = {
 		BobAmplitude = 0.22,
 		BobFrequency = 5.5,
 		PitchMaxRad = math.rad(28),
+		WallPushAssist = true,
 	},
 	Sweep = { BatchSize = 2000 },
 	XRay = { Level = 0.5 },
@@ -2454,10 +2455,15 @@ local function runFlightSession(featureId, slot, getTargetSpeed, requireExplicit
 	local vel = Vector3.zero
 	local elapsed = 0
 	local collide = {}
+	local lastPos = root.Position
 
 	local function applyWallhack()
+		local curChar, curHum, curRoot = getParts(LocalPlayer)
+		if curChar ~= character or not curRoot then
+			return
+		end
 		for _, part in ipairs(character:GetDescendants()) do
-			if part:IsA("BasePart") and part ~= root then
+			if part:IsA("BasePart") then
 				if collide[part] == nil then
 					collide[part] = part.CanCollide
 				end
@@ -2465,6 +2471,9 @@ local function runFlightSession(featureId, slot, getTargetSpeed, requireExplicit
 					part.CanCollide = false
 				end
 			end
+		end
+		if curHum.PlatformStand ~= true then
+			curHum.PlatformStand = true
 		end
 	end
 
@@ -2479,15 +2488,15 @@ local function runFlightSession(featureId, slot, getTargetSpeed, requireExplicit
 		RelativeTo = Enum.ActuatorRelativeTo.World,
 		VelocityConstraintMode = Enum.VelocityConstraintMode.Vector,
 		ForceLimitMode = Enum.ForceLimitMode.Magnitude,
-		MaxForce = math.clamp(mass * 1600, 30000, 180000),
+		MaxForce = math.clamp(mass * 2400, 50000, 300000),
 		VectorVelocity = Vector3.zero,
 	}, root)
 	local ao = new("AlignOrientation", {
 		Name = "BurzaFlyAlign",
 		Mode = Enum.OrientationAlignmentMode.OneAttachment,
 		Attachment0 = att,
-		Responsiveness = 26,
-		MaxTorque = math.clamp(mass * 1400, 30000, 160000),
+		Responsiveness = 28,
+		MaxTorque = math.clamp(mass * 1800, 40000, 220000),
 		RigidityEnabled = false,
 		CFrame = initBasis,
 	}, root)
@@ -2513,6 +2522,8 @@ local function runFlightSession(featureId, slot, getTargetSpeed, requireExplicit
 			Manager.set(featureId, false)
 			return
 		end
+
+		applyWallhack()
 
 		local camera = workspace.CurrentCamera
 		if not camera then
@@ -2545,14 +2556,25 @@ local function runFlightSession(featureId, slot, getTargetSpeed, requireExplicit
 		)
 
 		local desiredVel = moving and (dir * targetSpeed + Vector3.new(0, bobY * 6, 0)) or Vector3.zero
-		vel = vel:Lerp(desiredVel, math.clamp(dt * 12, 0, 1))
+		vel = vel:Lerp(desiredVel, math.clamp(dt * 14, 0, 1))
 		if vel.Y < -20 then
 			vel = Vector3.new(vel.X, -20, vel.Z)
 		end
 		lv.VectorVelocity = vel
 
+		-- Assist noclip saat dinding tebal atau game script menahan LinearVelocity.
+		if Config.Fly.WallPushAssist and moving and dt > 0 then
+			local movedDist = (currentRoot.Position - lastPos).Magnitude
+			local expectedStep = targetSpeed * dt
+			if expectedStep > 0.05 and movedDist < expectedStep * 0.25 then
+				local stepDelta = dir * math.min(expectedStep, 2.2)
+				currentRoot.CFrame = currentRoot.CFrame + stepDelta
+			end
+		end
+		lastPos = currentRoot.Position
+
 		local basis = cameraLookBasis(cf, elapsed, moving, forwardAmt)
-		ao.CFrame = ao.CFrame:Lerp(basis, math.clamp(dt * 18, 0, 1))
+		ao.CFrame = ao.CFrame:Lerp(basis, math.clamp(dt * 20, 0, 1))
 
 		if currentRoot.AssemblyLinearVelocity.Y < -20 then
 			currentRoot.AssemblyLinearVelocity = Vector3.new(
