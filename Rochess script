@@ -1,185 +1,823 @@
--- RoChess Arrow Overlay Diagnostic & Fallback Patch (Luau Executor)
+-- AETHER666 V2.1 — RoChess Engine FULL UPGRADE (Client-Side / Delta Executor)
+-- Fitur: Legality Filter, Check/Castling/En Passant, PST, Quiescence, Multi-Arrow, Calibrator, FEN, Floating GUI
 
 local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
-local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+local CoreGui = game:GetService("CoreGui")
 
 local LocalPlayer = Players.LocalPlayer
-local Camera = workspace.CurrentCamera
+local Files = {"a","b","c","d","e","f","g","h"}
 
-local DiagConfig = {
-    BoardRootNames = {"Board", "ChessBoard", "GameBoard", "Tiles", "Chess"},
-    RefreshInterval = 0.75,
-    FlipBoard = false,
-    ToggleKey = Enum.KeyCode.F7,
-    ForceFallbackGrid = false, -- true jika ingin paksa pakai 4 sudut papan
+-- =========================
+-- 1. STATE & KONFIGURASI
+-- =========================
+local State = {
+    Enabled = true,
+    AutoScan = true,
+    Side = "White",         -- "White" | "Black"
+    Depth = 3,              -- 1..4 (disarankan 2-3 di Android)
+    QDepth = 2,             -- quiescence depth
+    ShowBest = true,
+    ShowAlt = true,
+    ShowThreat = true,
+    ScanInterval = 0.5,
+    BoardCenter = Vector3.new(0, 0, 0),
+    TileSize = 4,
+    BoardYaw = 0,           -- rotasi papan (derajat)
+    LastBest = nil,
+    LastAlt = nil,
+    LastThreat = nil,
+    LastEval = 0,
+    LastNodes = 0,
+    LastStatus = "Init",
+    ManualFEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+    -- Hak castling & en passant untuk posisi aktif
+    Rights = {
+        WK = true, WQ = true,
+        BK = true, BQ = true,
+        EP = nil, -- {r, f} atau nil
+    }
 }
 
-local function getDrawingFactory()
-    if typeof(Drawing) == "table" and typeof(Drawing.new) == "function" then
-        return Drawing.new
-    end
-    if typeof(getgenv) == "function" then
-        local env = getgenv()
-        if env and typeof(env.Drawing) == "table" and typeof(env.Drawing.new) == "function" then
-            return env.Drawing.new
-        end
-    end
-    return nil
+local PieceValue = {
+    p = 100, n = 320, b = 330, r = 500, q = 900, k = 20000
+}
+
+-- PST sederhana (dari perspektif White, rank 1..8)
+local PawnPST = {
+    {0,0,0,0,0,0,0,0},
+    {5,10,10,-20,-20,10,10,5},
+    {5,-5,-10,0,0,-10,-5,5},
+    {0,0,0,20,20,0,0,0},
+    {5,5,10,25,25,10,5,5},
+    {10,10,20,30,30,20,10,10},
+    {50,50,50,50,50,50,50,50},
+    {0,0,0,0,0,0,0,0},
+}
+
+local KnightPST = {
+    {-50,-40,-30,-30,-30,-30,-40,-50},
+    {-40,-20,0,0,0,0,-20,-40},
+    {-30,0,10,15,15,10,0,-30},
+    {-30,5,15,20,20,15,5,-30},
+    {-30,0,15,20,20,15,0,-30},
+    {-30,5,10,15,15,10,5,-30},
+    {-40,-20,0,5,5,0,-20,-40},
+    {-50,-40,-30,-30,-30,-30,-40,-50},
+}
+
+-- =========================
+-- 2. HELPER PAPAN & NOTASI
+-- =========================
+local function emptyBoard()
+    local b = {}
+    for r = 1, 8 do b[r] = {} end
+    return b
 end
 
-local drawingNew = getDrawingFactory()
-print("[Aero-Diag] Drawing.new available:", drawingNew ~= nil)
+local function cloneBoard(b)
+    local c = {}
+    for r = 1, 8 do
+        c[r] = {}
+        for f = 1, 8 do c[r][f] = b[r][f] end
+    end
+    return c
+end
 
-local function dumpBoardCandidates()
-    print("[Aero-Diag] --- Workspace Board Scan ---")
-    for _, name in ipairs(DiagConfig.BoardRootNames) do
-        local root = workspace:FindFirstChild(name, true)
-        if root then
-            local parts = 0
-            local models = 0
-            for _, d in ipairs(root:GetDescendants()) do
-                if d:IsA("BasePart") then parts += 1 end
-                if d:IsA("Model") then models += 1 end
+local function cloneRights(rt)
+    return {
+        WK = rt.WK, WQ = rt.WQ,
+        BK = rt.BK, BQ = rt.BQ,
+        EP = rt.EP and {rt.EP[1], rt.EP[2]} or nil
+    }
+end
+
+local function isWhite(p) return p ~= nil and p == string.upper(p) end
+local function inBounds(r, f) return r >= 1 and r <= 8 and f >= 1 and f <= 8 end
+local function toSq(r, f) return Files[f] .. tostring(r) end
+
+local function moveToUci(m)
+    if not m then return "-" end
+    local s = toSq(m.from[1], m.from[2]) .. "->" .. toSq(m.to[1], m.to[2])
+    if m.promo then s ..= "=" .. string.upper(m.promo) end
+    if m.castle then s ..= " (" .. m.castle .. ")" end
+    if m.ep then s ..= " (EP)" end
+    return s
+end
+
+-- =========================
+-- 3. FEN PARSER
+-- =========================
+local function parseFEN(fen)
+    local parts = string.split(fen, " ")
+    local rows = string.split(parts[1] or "", "/")
+    if #rows ~= 8 then return nil, "FEN invalid" end
+
+    local b = emptyBoard()
+    for fenRow = 1, 8 do
+        local r = 9 - fenRow
+        local f = 1
+        local line = rows[fenRow]
+        for i = 1, #line do
+            local ch = line:sub(i, i)
+            local n = tonumber(ch)
+            if n then
+                f += n
+            else
+                if inBounds(r, f) then
+                    b[r][f] = ch
+                    f += 1
+                end
             end
-            print(string.format("[Aero-Diag] Match '%s' -> %s (BaseParts=%d, Models=%d)",
-                name, root:GetFullName(), parts, models))
         end
     end
+
+    local turnWhite = (parts[2] ~= "b")
+    local castStr = parts[3] or "-"
+    local rights = {
+        WK = castStr:find("K") ~= nil,
+        WQ = castStr:find("Q") ~= nil,
+        BK = castStr:find("k") ~= nil,
+        BQ = castStr:find("q") ~= nil,
+        EP = nil
+    }
+
+    local epStr = parts[4] or "-"
+    if #epStr == 2 then
+        local f = table.find(Files, epStr:sub(1,1):lower())
+        local r = tonumber(epStr:sub(2,2))
+        if f and r and inBounds(r, f) then
+            rights.EP = {r, f}
+        end
+    end
+
+    return b, turnWhite, rights
 end
 
-dumpBoardCandidates()
+-- =========================
+-- 4. AUTO-SCANNER & KALIBRASI
+-- =========================
+local function scanWorkspaceBoard()
+    local board = emptyBoard()
+    local found = 0
 
--- Fallback visual: ScreenGui panah jika Drawing API tidak ada
-local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
-local fallbackGui = Instance.new("ScreenGui")
-fallbackGui.Name = "AeroArrowFallbackGui"
-fallbackGui.ResetOnSpawn = false
-fallbackGui.IgnoreGuiInset = true
-fallbackGui.Parent = PlayerGui
+    for _, obj in ipairs(Workspace:GetDescendants()) do
+        if obj:IsA("BasePart") or obj:IsA("Model") then
+            local sqAttr = obj:GetAttribute("Square") or obj:GetAttribute("Tile") or obj:GetAttribute("Coord")
+            local pieceAttr = obj:GetAttribute("Piece") or obj:GetAttribute("Type")
+            if typeof(sqAttr) == "string" and typeof(pieceAttr) == "string" then
+                local f = table.find(Files, sqAttr:lower():sub(1,1))
+                local r = tonumber(sqAttr:sub(2,2))
+                if f and r and inBounds(r, f) then
+                    board[r][f] = pieceAttr
+                    found += 1
+                end
+            end
+        end
+    end
 
-local fallbackLine = Instance.new("Frame")
-fallbackLine.AnchorPoint = Vector2.new(0, 0.5)
-fallbackLine.BackgroundColor3 = Color3.fromRGB(0, 230, 118)
-fallbackLine.BorderSizePixel = 0
-fallbackLine.Visible = false
-fallbackLine.Parent = fallbackGui
-
-local fallbackTag = Instance.new("TextLabel")
-fallbackTag.Size = UDim2.fromOffset(120, 22)
-fallbackTag.BackgroundColor3 = Color3.fromRGB(15, 18, 24)
-fallbackTag.TextColor3 = Color3.fromRGB(0, 230, 118)
-fallbackTag.Font = Enum.Font.Code
-fallbackTag.TextSize = 13
-fallbackTag.Visible = false
-fallbackTag.Parent = fallbackGui
-
-local dLine = drawingNew and drawingNew("Line") or nil
-local dText = drawingNew and drawingNew("Text") or nil
-if dLine then
-    dLine.Thickness = 5
-    dLine.Transparency = 0.95
-    dLine.Visible = false
-end
-if dText then
-    dText.Size = 16
-    dText.Center = true
-    dText.Outline = true
-    dText.Visible = false
+    return board, found
 end
 
-local function findTilesExact64()
-    local bestRoot = nil
-    local bestParts = {}
-    for _, inst in ipairs(workspace:GetDescendants()) do
-        if inst:IsA("Model") or inst:IsA("Folder") then
-            local n = string.lower(inst.Name)
-            if string.find(n, "board") or string.find(n, "tile") or string.find(n, "chess") then
-                local pts = {}
-                for _, d in ipairs(inst:GetDescendants()) do
-                    if d:IsA("BasePart") and (d:GetAttribute("File") or d:GetAttribute("Rank") or d.Size.Y < 2.5) then
-                        table.insert(pts, d)
+local function calibrateBoardFromCharacter()
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if not root then return false, "Character tidak ditemukan" end
+
+    local pos = root.Position
+    State.BoardCenter = Vector3.new(
+        math.floor(pos.X / State.TileSize + 0.5) * State.TileSize,
+        pos.Y - 1,
+        math.floor(pos.Z / State.TileSize + 0.5) * State.TileSize
+    )
+    return true, string.format("Center: %.1f, %.1f, %.1f", State.BoardCenter.X, State.BoardCenter.Y, State.BoardCenter.Z)
+end
+
+-- =========================
+-- 5. ATTACK / CHECK / LEGALITY
+-- =========================
+local function isSquareAttacked(board, targetR, targetF, byWhite)
+    -- Pawn attacks
+    local pDir = byWhite and -1 or 1
+    for _, df in ipairs({-1, 1}) do
+        local r, f = targetR + pDir, targetF + df
+        if inBounds(r, f) then
+            local p = board[r][f]
+            if p and isWhite(p) == byWhite and string.lower(p) == "p" then
+                return true
+            end
+        end
+    end
+
+    -- Knight
+    local kDirs = {{-2,-1},{-2,1},{-1,-2},{-1,2},{1,-2},{1,2},{2,-1},{2,1}}
+    for _, d in ipairs(kDirs) do
+        local r, f = targetR + d[1], targetF + d[2]
+        if inBounds(r, f) then
+            local p = board[r][f]
+            if p and isWhite(p) == byWhite and string.lower(p) == "n" then
+                return true
+            end
+        end
+    end
+
+    -- King
+    for dr = -1, 1 do
+        for df = -1, 1 do
+            if dr ~= 0 or df ~= 0 then
+                local r, f = targetR + dr, targetF + df
+                if inBounds(r, f) then
+                    local p = board[r][f]
+                    if p and isWhite(p) == byWhite and string.lower(p) == "k" then
+                        return true
                     end
                 end
-                if #pts >= 64 and (#bestParts == 0 or #pts < #bestParts) then
-                    bestRoot = inst
-                    bestParts = pts
+            end
+        end
+    end
+
+    -- Bishop / Queen diagonals
+    local bDirs = {{-1,-1},{-1,1},{1,-1},{1,1}}
+    for _, d in ipairs(bDirs) do
+        local r, f = targetR + d[1], targetF + d[2]
+        while inBounds(r, f) do
+            local p = board[r][f]
+            if p then
+                if isWhite(p) == byWhite then
+                    local low = string.lower(p)
+                    if low == "b" or low == "q" then return true end
+                end
+                break
+            end
+            r += d[1]; f += d[2]
+        end
+    end
+
+    -- Rook / Queen orthogonals
+    local rDirs = {{-1,0},{1,0},{0,-1},{0,1}}
+    for _, d in ipairs(rDirs) do
+        local r, f = targetR + d[1], targetF + d[2]
+        while inBounds(r, f) do
+            local p = board[r][f]
+            if p then
+                if isWhite(p) == byWhite then
+                    local low = string.lower(p)
+                    if low == "r" or low == "q" then return true end
+                end
+                break
+            end
+            r += d[1]; f += d[2]
+        end
+    end
+
+    return false
+end
+
+local function findKing(board, white)
+    local target = white and "K" or "k"
+    for r = 1, 8 do
+        for f = 1, 8 do
+            if board[r][f] == target then return r, f end
+        end
+    end
+    return nil, nil
+end
+
+local function isInCheck(board, white)
+    local kr, kf = findKing(board, white)
+    if not kr then return false end
+    return isSquareAttacked(board, kr, kf, not white)
+end
+
+-- =========================
+-- 6. MOVE GENERATOR + APPLY
+-- =========================
+local function genPseudoMoves(board, rights, whiteTurn)
+    local moves = {}
+    local kDirs = {{-2,-1},{-2,1},{-1,-2},{-1,2},{1,-2},{1,2},{2,-1},{2,1}}
+    local bDirs = {{-1,-1},{-1,1},{1,-1},{1,1}}
+    local rDirs = {{-1,0},{1,0},{0,-1},{0,1}}
+
+    for r = 1, 8 do
+        for f = 1, 8 do
+            local p = board[r][f]
+            if p and isWhite(p) == whiteTurn then
+                local low = string.lower(p)
+
+                if low == "p" then
+                    local dir = whiteTurn and 1 or -1
+                    local startRank = whiteTurn and 2 or 7
+                    local promoRank = whiteTurn and 8 or 1
+                    local promoPiece = whiteTurn and "Q" or "q"
+
+                    local nr = r + dir
+                    if inBounds(nr, f) and not board[nr][f] then
+                        table.insert(moves, {from={r,f}, to={nr,f}, promo=(nr==promoRank and promoPiece or nil)})
+                        local nr2 = r + dir * 2
+                        if r == startRank and not board[nr2][f] then
+                            table.insert(moves, {from={r,f}, to={nr2,f}, doublePush=true})
+                        end
+                    end
+
+                    for _, df in ipairs({-1, 1}) do
+                        local nf = f + df
+                        if inBounds(nr, nf) then
+                            local t = board[nr][nf]
+                            if t and isWhite(t) ~= whiteTurn then
+                                table.insert(moves, {from={r,f}, to={nr,nf}, promo=(nr==promoRank and promoPiece or nil)})
+                            elseif rights.EP and rights.EP[1] == nr and rights.EP[2] == nf then
+                                table.insert(moves, {from={r,f}, to={nr,nf}, ep=true})
+                            end
+                        end
+                    end
+
+                elseif low == "n" then
+                    for _, d in ipairs(kDirs) do
+                        local nr, nf = r + d[1], f + d[2]
+                        if inBounds(nr, nf) then
+                            local t = board[nr][nf]
+                            if not t or isWhite(t) ~= whiteTurn then
+                                table.insert(moves, {from={r,f}, to={nr,nf}})
+                            end
+                        end
+                    end
+
+                elseif low == "b" or low == "r" or low == "q" then
+                    local rays = {}
+                    if low == "b" or low == "q" then
+                        for _, d in ipairs(bDirs) do table.insert(rays, d) end
+                    end
+                    if low == "r" or low == "q" then
+                        for _, d in ipairs(rDirs) do table.insert(rays, d) end
+                    end
+                    for _, d in ipairs(rays) do
+                        local nr, nf = r + d[1], f + d[2]
+                        while inBounds(nr, nf) do
+                            local t = board[nr][nf]
+                            if not t then
+                                table.insert(moves, {from={r,f}, to={nr,nf}})
+                            else
+                                if isWhite(t) ~= whiteTurn then
+                                    table.insert(moves, {from={r,f}, to={nr,nf}})
+                                end
+                                break
+                            end
+                            nr += d[1]; nf += d[2]
+                        end
+                    end
+
+                elseif low == "k" then
+                    for dr = -1, 1 do
+                        for df = -1, 1 do
+                            if dr ~= 0 or df ~= 0 then
+                                local nr, nf = r + dr, f + df
+                                if inBounds(nr, nf) then
+                                    local t = board[nr][nf]
+                                    if not t or isWhite(t) ~= whiteTurn then
+                                        table.insert(moves, {from={r,f}, to={nr,nf}})
+                                    end
+                                end
+                            end
+                        end
+                    end
+
+                    -- Castling
+                    if whiteTurn and r == 1 and f == 5 and not isInCheck(board, true) then
+                        if rights.WK and not board[1][6] and not board[1][7] and board[1][8] == "R"
+                            and not isSquareAttacked(board, 1, 6, false)
+                            and not isSquareAttacked(board, 1, 7, false) then
+                            table.insert(moves, {from={1,5}, to={1,7}, castle="O-O"})
+                        end
+                        if rights.WQ and not board[1][4] and not board[1][3] and not board[1][2] and board[1][1] == "R"
+                            and not isSquareAttacked(board, 1, 4, false)
+                            and not isSquareAttacked(board, 1, 3, false) then
+                            table.insert(moves, {from={1,5}, to={1,3}, castle="O-O-O"})
+                        end
+                    elseif (not whiteTurn) and r == 8 and f == 5 and not isInCheck(board, false) then
+                        if rights.BK and not board[8][6] and not board[8][7] and board[8][8] == "r"
+                            and not isSquareAttacked(board, 8, 6, true)
+                            and not isSquareAttacked(board, 8, 7, true) then
+                            table.insert(moves, {from={8,5}, to={8,7}, castle="O-O"})
+                        end
+                        if rights.BQ and not board[8][4] and not board[8][3] and not board[8][2] and board[8][1] == "r"
+                            and not isSquareAttacked(board, 8, 4, true)
+                            and not isSquareAttacked(board, 8, 3, true) then
+                            table.insert(moves, {from={8,5}, to={8,3}, castle="O-O-O"})
+                        end
+                    end
                 end
             end
         end
     end
-    if bestRoot then
-        print(string.format("[Aero-Diag] Selected root: %s (candidates=%d)", bestRoot:GetFullName(), #bestParts))
-    else
-        print("[Aero-Diag] WARN: No container with >=64 tile BaseParts found.")
-    end
-    return bestParts
+
+    return moves
 end
 
-local cachedTiles = findTilesExact64()
-local enabled = true
+local function applyMove(board, rights, m)
+    local nb = cloneBoard(board)
+    local nr = cloneRights(rights)
+    nr.EP = nil
 
-UserInputService.InputBegan:Connect(function(inp, gp)
-    if not gp and inp.KeyCode == DiagConfig.ToggleKey then
-        enabled = not enabled
-        if dLine then dLine.Visible = false end
-        if dText then dText.Visible = false end
-        fallbackLine.Visible = false
-        fallbackTag.Visible = false
-        print("[Aero-Diag] Enabled:", enabled)
+    local r0, f0 = m.from[1], m.from[2]
+    local r1, f1 = m.to[1], m.to[2]
+    local p = nb[r0][f0]
+
+    nb[r0][f0] = nil
+    nb[r1][f1] = m.promo or p
+
+    if m.ep then
+        local capR = isWhite(p) and (r1 - 1) or (r1 + 1)
+        nb[capR][f1] = nil
     end
+
+    if m.doublePush then
+        nr.EP = { (r0 + r1) / 2, f0 }
+    end
+
+    if m.castle == "O-O" then
+        nb[r1][6] = nb[r1][8]
+        nb[r1][8] = nil
+    elseif m.castle == "O-O-O" then
+        nb[r1][4] = nb[r1][1]
+        nb[r1][1] = nil
+    end
+
+    -- Update castling rights
+    if p == "K" then nr.WK = false; nr.WQ = false end
+    if p == "k" then nr.BK = false; nr.BQ = false end
+    if r0 == 1 and f0 == 1 or r1 == 1 and f1 == 1 then nr.WQ = false end
+    if r0 == 1 and f0 == 8 or r1 == 1 and f1 == 8 then nr.WK = false end
+    if r0 == 8 and f0 == 1 or r1 == 8 and f1 == 1 then nr.BQ = false end
+    if r0 == 8 and f0 == 8 or r1 == 8 and f1 == 8 then nr.BK = false end
+
+    return nb, nr
+end
+
+local function genLegalMoves(board, rights, whiteTurn)
+    local pseudo = genPseudoMoves(board, rights, whiteTurn)
+    local legal = {}
+    for _, m in ipairs(pseudo) do
+        local nb = applyMove(board, rights, m)
+        if not isInCheck(nb, whiteTurn) then
+            table.insert(legal, m)
+        end
+    end
+    return legal
+end
+
+-- =========================
+-- 7. EVALUASI, QUIESCENCE & ALPHA-BETA
+-- =========================
+local function evaluate(board)
+    local score = 0
+    for r = 1, 8 do
+        for f = 1, 8 do
+            local p = board[r][f]
+            if p then
+                local white = isWhite(p)
+                local low = string.lower(p)
+                local val = PieceValue[low] or 0
+
+                local pst = 0
+                local pr = white and r or (9 - r)
+                if low == "p" then pst = PawnPST[pr][f]
+                elseif low == "n" then pst = KnightPST[pr][f]
+                end
+
+                local total = val + pst
+                score += white and total or -total
+            end
+        end
+    end
+    return score
+end
+
+local function moveScore(board, m)
+    local target = board[m.to[1]][m.to[2]]
+    local s = 0
+    if target then
+        local victim = PieceValue[string.lower(target)] or 0
+        local attacker = PieceValue[string.lower(board[m.from[1]][m.from[2]] or "p")] or 100
+        s += victim * 10 - attacker
+    end
+    if m.promo then s += 800 end
+    if m.castle then s += 60 end
+    return s
+end
+
+local function quiescence(board, rights, alpha, beta, maximizing, qLeft)
+    local stand = evaluate(board)
+    if qLeft <= 0 then return stand end
+
+    if maximizing then
+        if stand >= beta then return beta end
+        if stand > alpha then alpha = stand end
+        local moves = genLegalMoves(board, rights, true)
+        for _, m in ipairs(moves) do
+            if board[m.to[1]][m.to[2]] or m.promo then
+                local nb, nr = applyMove(board, rights, m)
+                local sc = quiescence(nb, nr, alpha, beta, false, qLeft - 1)
+                if sc >= beta then return beta end
+                if sc > alpha then alpha = sc end
+            end
+        end
+        return alpha
+    else
+        if stand <= alpha then return alpha end
+        if stand < beta then beta = stand end
+        local moves = genLegalMoves(board, rights, false)
+        for _, m in ipairs(moves) do
+            if board[m.to[1]][m.to[2]] or m.promo then
+                local nb, nr = applyMove(board, rights, m)
+                local sc = quiescence(nb, nr, alpha, beta, true, qLeft - 1)
+                if sc <= alpha then return alpha end
+                if sc < beta then beta = sc end
+            end
+        end
+        return beta
+    end
+end
+
+local function alphabeta(board, rights, depth, alpha, beta, maximizing)
+    State.LastNodes += 1
+    local moves = genLegalMoves(board, rights, maximizing)
+    if #moves == 0 then
+        if isInCheck(board, maximizing) then
+            return maximizing and -999999 or 999999, nil
+        end
+        return 0, nil -- stalemate
+    end
+
+    if depth == 0 then
+        return quiescence(board, rights, alpha, beta, maximizing, State.QDepth), nil
+    end
+
+    table.sort(moves, function(a, b)
+        return moveScore(board, a) > moveScore(board, b)
+    end)
+
+    local bestMove = moves[1]
+    local ranked = {}
+
+    if maximizing then
+        local maxEval = -math.huge
+        for _, m in ipairs(moves) do
+            local nb, nr = applyMove(board, rights, m)
+            local ev = alphabeta(nb, nr, depth - 1, alpha, beta, false)
+            table.insert(ranked, {move = m, score = ev})
+            if ev > maxEval then maxEval = ev; bestMove = m end
+            alpha = math.max(alpha, ev)
+            if beta <= alpha then break end
+        end
+        table.sort(ranked, function(x, y) return x.score > y.score end)
+        return maxEval, bestMove, ranked
+    else
+        local minEval = math.huge
+        for _, m in ipairs(moves) do
+            local nb, nr = applyMove(board, rights, m)
+            local ev = alphabeta(nb, nr, depth - 1, alpha, beta, true)
+            table.insert(ranked, {move = m, score = ev})
+            if ev < minEval then minEval = ev; bestMove = m end
+            beta = math.min(beta, ev)
+            if beta <= alpha then break end
+        end
+        table.sort(ranked, function(x, y) return x.score < y.score end)
+        return minEval, bestMove, ranked
+    end
+end
+
+-- =========================
+-- 8. MULTI-ARROW RENDERER (3D)
+-- =========================
+local ArrowFolder = Workspace:FindFirstChild("AETHER666_RoChess_Arrows") or Instance.new("Folder")
+ArrowFolder.Name = "AETHER666_RoChess_Arrows"
+ArrowFolder.Parent = Workspace
+
+local function clearArrows()
+    ArrowFolder:ClearAllChildren()
+end
+
+local function sqToWorld(sq)
+    local f = table.find(Files, sq:sub(1,1)) or 1
+    local r = tonumber(sq:sub(2,2)) or 1
+    local localOffset = Vector3.new((f - 4.5) * State.TileSize, 0.7, (4.5 - r) * State.TileSize)
+    local rot = CFrame.Angles(0, math.rad(State.BoardYaw), 0)
+    return State.BoardCenter + (rot * localOffset)
+end
+
+local function drawArrow(m, color, tag, thickness)
+    if not m then return end
+    local p0 = sqToWorld(toSq(m.from[1], m.from[2]))
+    local p1 = sqToWorld(toSq(m.to[1], m.to[2]))
+    local dir = p1 - p0
+    local dist = dir.Magnitude
+    if dist < 0.05 then return end
+
+    local shaftLen = math.max(0.2, dist - 1.1)
+    local shaft = Instance.new("Part")
+    shaft.Name = tag .. "_Shaft"
+    shaft.Anchored = true
+    shaft.CanCollide = false
+    shaft.Material = Enum.Material.Neon
+    shaft.Color = color
+    shaft.Size = Vector3.new(thickness or 0.35, 0.22, shaftLen)
+    shaft.CFrame = CFrame.lookAt(p0, p1) * CFrame.new(0, 0, -shaftLen * 0.5)
+    shaft.Parent = ArrowFolder
+
+    local head = Instance.new("Part")
+    head.Name = tag .. "_Head"
+    head.Anchored = true
+    head.CanCollide = false
+    head.Material = Enum.Material.Neon
+    head.Color = color
+    head.Shape = Enum.PartType.Wedge
+    head.Size = Vector3.new((thickness or 0.35) * 2.5, 0.28, 1.15)
+    head.CFrame = CFrame.lookAt(p1, p1 + dir) * CFrame.new(0, 0, -0.35)
+    head.Parent = ArrowFolder
+end
+
+-- =========================
+-- 9. FLOATING GUI (DARK BLUE & BLACK)
+-- =========================
+local oldGui = CoreGui:FindFirstChild("AETHER666_RoChess_GUI")
+if oldGui then oldGui:Destroy() end
+
+local Gui = Instance.new("ScreenGui")
+Gui.Name = "AETHER666_RoChess_GUI"
+Gui.ResetOnSpawn = false
+Gui.Parent = CoreGui
+
+local Frame = Instance.new("Frame")
+Frame.Size = UDim2.new(0, 290, 0, 275)
+Frame.Position = UDim2.new(0, 20, 0.2, 0)
+Frame.BackgroundColor3 = Color3.fromRGB(7, 14, 28)
+Frame.BorderSizePixel = 0
+Frame.Active = true
+Frame.Draggable = true
+Frame.Parent = Gui
+
+local Title = Instance.new("TextLabel")
+Title.Size = UDim2.new(1, -60, 0, 32)
+Title.Position = UDim2.new(0, 10, 0, 0)
+Title.BackgroundTransparency = 1
+Title.TextColor3 = Color3.fromRGB(255, 255, 255)
+Title.Font = Enum.Font.GothamBold
+Title.TextSize = 13
+Title.TextXAlignment = Enum.TextXAlignment.Left
+Title.Text = "AETHER666 ROCHESS V2.1"
+Title.Parent = Frame
+
+local MinBtn = Instance.new("TextButton")
+MinBtn.Size = UDim2.new(0, 26, 0, 24)
+MinBtn.Position = UDim2.new(1, -56, 0, 4)
+MinBtn.BackgroundColor3 = Color3.fromRGB(16, 36, 74)
+MinBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+MinBtn.Text = "-"
+MinBtn.Parent = Frame
+
+local CloseBtn = Instance.new("TextButton")
+CloseBtn.Size = UDim2.new(0, 26, 0, 24)
+CloseBtn.Position = UDim2.new(1, -28, 0, 4)
+CloseBtn.BackgroundColor3 = Color3.fromRGB(110, 20, 35)
+CloseBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+CloseBtn.Text = "X"
+CloseBtn.Parent = Frame
+
+local Body = Instance.new("Frame")
+Body.Size = UDim2.new(1, -16, 1, -40)
+Body.Position = UDim2.new(0, 8, 0, 36)
+Body.BackgroundTransparency = 1
+Body.Parent = Frame
+
+local Info = Instance.new("TextLabel")
+Info.Size = UDim2.new(1, 0, 0, 56)
+Info.BackgroundColor3 = Color3.fromRGB(12, 24, 46)
+Info.TextColor3 = Color3.fromRGB(255, 255, 255)
+Info.Font = Enum.Font.Code
+Info.TextSize = 11
+Info.TextWrapped = true
+Info.TextXAlignment = Enum.TextXAlignment.Left
+Info.TextYAlignment = Enum.TextYAlignment.Top
+Info.Text = "Status: Ready"
+Info.Parent = Body
+
+local function makeBtn(text, y, cb)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(0.49, 0, 0, 28)
+    b.Position = UDim2.new((y % 2 == 0) and 0 or 0.51, 0, 0, 62 + math.floor(y / 2) * 33)
+    b.BackgroundColor3 = Color3.fromRGB(18, 44, 88)
+    b.TextColor3 = Color3.fromRGB(255, 255, 255)
+    b.Font = Enum.Font.GothamSemibold
+    b.TextSize = 11
+    b.Text = text
+    b.Parent = Body
+    b.MouseButton1Click:Connect(function() cb(b) end)
+    return b
+end
+
+makeBtn("Side: White", 0, function(b)
+    State.Side = (State.Side == "White") and "Black" or "White"
+    b.Text = "Side: " .. State.Side
 end)
 
-local lastLog = 0
-RunService.RenderStepped:Connect(function()
-    Camera = workspace.CurrentCamera
-    if not enabled or not Camera or #cachedTiles < 2 then
-        return
-    end
+makeBtn("Depth: 3", 1, function(b)
+    State.Depth = (State.Depth >= 4) and 2 or (State.Depth + 1)
+    b.Text = "Depth: " .. tostring(State.Depth)
+end)
 
-    local pFrom = cachedTiles[1]
-    local pTo = cachedTiles[math.min(#cachedTiles, 10)]
-    local s1, v1 = Camera:WorldToViewportPoint(pFrom.Position + Vector3.new(0, 0.5, 0))
-    local s2, v2 = Camera:WorldToViewportPoint(pTo.Position + Vector3.new(0, 0.5, 0))
+makeBtn("AutoScan: ON", 2, function(b)
+    State.AutoScan = not State.AutoScan
+    b.Text = "AutoScan: " .. (State.AutoScan and "ON" or "FEN")
+end)
 
-    local now = os.clock()
-    if now - lastLog > 3.0 then
-        lastLog = now
-        print(string.format("[Aero-Diag] tiles=%d v1=%s v2=%s draw=%s",
-            #cachedTiles, tostring(v1), tostring(v2), tostring(dLine ~= nil)))
-    end
+makeBtn("Calibrate", 3, function()
+    local ok, msg = calibrateBoardFromCharacter()
+    State.LastStatus = msg
+end)
 
-    if not (v1 and v2) then
-        if dLine then dLine.Visible = false end
-        if dText then dText.Visible = false end
-        fallbackLine.Visible = false
-        fallbackTag.Visible = false
-        return
-    end
+makeBtn("AltArrow: ON", 4, function(b)
+    State.ShowAlt = not State.ShowAlt
+    b.Text = "AltArrow: " .. (State.ShowAlt and "ON" or "OFF")
+end)
 
-    local a = Vector2.new(s1.X, s1.Y)
-    local b = Vector2.new(s2.X, s2.Y)
-    local delta = b - a
-    local dist = delta.Magnitude
+makeBtn("Copy Move", 5, function()
+    local txt = moveToUci(State.LastBest)
+    if setclipboard then setclipboard(txt) end
+    State.LastStatus = "Copied: " .. txt
+end)
 
-    if dLine and dText then
-        dLine.From = a
-        dLine.To = b
-        dLine.Color = Color3.fromRGB(0, 230, 118)
-        dLine.Visible = true
+local minimized = false
+MinBtn.MouseButton1Click:Connect(function()
+    minimized = not minimized
+    Body.Visible = not minimized
+    Frame.Size = minimized and UDim2.new(0, 290, 0, 34) or UDim2.new(0, 290, 0, 275)
+end)
 
-        dText.Position = (a + b) * 0.5
-        dText.Text = "TEST 100%"
-        dText.Color = Color3.fromRGB(255, 255, 255)
-        dText.Visible = true
-    else
-        fallbackLine.Position = UDim2.fromOffset(a.X, a.Y)
-        fallbackLine.Size = UDim2.fromOffset(dist, 4)
-        fallbackLine.Rotation = math.deg(math.atan2(delta.Y, delta.X))
-        fallbackLine.Visible = true
+CloseBtn.MouseButton1Click:Connect(function()
+    State.Enabled = false
+    clearArrows()
+    Gui:Destroy()
+end)
 
-        fallbackTag.Position = UDim2.fromOffset((a.X + b.X) * 0.5 - 60, (a.Y + b.Y) * 0.5 - 24)
-        fallbackTag.Text = "TEST 100%"
-        fallbackTag.Visible = true
+-- =========================
+-- 10. LOOP ENGINE
+-- =========================
+task.spawn(function()
+    while State.Enabled do
+        local board, rights, turnWhite
+        if State.AutoScan then
+            local scanned, count = scanWorkspaceBoard()
+            if count >= 4 then
+                board = scanned
+                rights = cloneRights(State.Rights)
+                turnWhite = (State.Side == "White")
+                State.LastStatus = "Scan OK (" .. tostring(count) .. ")"
+            else
+                board, turnWhite, rights = parseFEN(State.ManualFEN)
+                State.LastStatus = "Fallback FEN"
+            end
+        else
+            board, turnWhite, rights = parseFEN(State.ManualFEN)
+            State.LastStatus = "Manual FEN"
+        end
+
+        clearArrows()
+        State.LastNodes = 0
+
+        if board then
+            local evalScore, bestMove, ranked = alphabeta(
+                board, rights, State.Depth, -math.huge, math.huge, turnWhite
+            )
+            State.LastEval = evalScore
+            State.LastBest = bestMove
+            State.LastAlt = (ranked and ranked[2]) and ranked[2].move or nil
+
+            if State.ShowBest and bestMove then
+                drawArrow(bestMove, Color3.fromRGB(0, 255, 140), "Best", 0.42)
+            end
+            if State.ShowAlt and State.LastAlt then
+                drawArrow(State.LastAlt, Color3.fromRGB(60, 170, 255), "Alt", 0.24)
+            end
+            if State.ShowThreat then
+                local nb, nr = applyMove(board, rights, bestMove or {from={1,1},to={1,1}})
+                local _, threatMove = alphabeta(nb, nr, 1, -math.huge, math.huge, not turnWhite)
+                State.LastThreat = threatMove
+                if threatMove then
+                    drawArrow(threatMove, Color3.fromRGB(255, 65, 85), "Threat", 0.28)
+                end
+            end
+
+            Info.Text = string.format(
+                "%s | Nodes:%d\nEval:%d | Best:%s\nAlt:%s | Threat:%s",
+                State.LastStatus,
+                State.LastNodes,
+                State.LastEval,
+                moveToUci(State.LastBest),
+                moveToUci(State.LastAlt),
+                moveToUci(State.LastThreat)
+            )
+        end
+
+        task.wait(State.ScanInterval)
     end
 end)
