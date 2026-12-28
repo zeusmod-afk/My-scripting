@@ -1,10 +1,10 @@
 --[[
 BURZ'A hub - shell, menu 1 (ghost tab: sprint / teleport to player), menu 2 (pin tab: pins,
-sprint / teleport to pin), menu 3 (bolt tab: speed, fly, inf jump, fps booster, x-ray,
-ESP MENU's: holo char, Athena char, holo nametag; EMOTE MENU's: sleep emote, flying mode,
-walk in air), menu 4 (CUSTOM SPEED* tab: custom speed player/pin, speed switch item, high jump,
-Fly V2, auto switch item + floating item picker up to 6 items with GO / edit / STOP controls,
-plus: buat tombol pintasan pin di layar, auto move recorder maks 3*, hapus pin).
+sprint / teleport to pin), menu 3 (bolt tab: speed, fly, inf jump, fps booster rendah/tinggi,
+flashlight, x-ray, ESP MENU's: holo char, Athena char, holo nametag; EMOTE MENU's: sleep emote,
+flying mode, walk in air), menu 4 (CUSTOM SPEED* tab: custom speed player/pin, speed switch item,
+high jump, Fly V2, auto switch item + floating item picker up to 6 items with GO / edit / STOP
+controls, plus: buat tombol pintasan pin di layar, auto move recorder maks 3*, hapus pin).
 Client-side Luau in one file; builds a ScreenGui under PlayerGui.
 No game offsets are used. Tunables live in Config; asset ids stay nil until provided.
 Handle (also kept in shared["__BurzaHub"]): setEnabled(id, on), setCustomSpeed(n),
@@ -32,7 +32,7 @@ end
 -- ------------------------------------------------------------------ config
 
 local Config = {
-	Version = "0.5.3",
+	Version = "0.6.0",
 	GuiName = "BurzaHub",
 	SingletonKey = "__BurzaHub",
 	DragThreshold = 6,
@@ -59,6 +59,14 @@ local Config = {
 	ItemPicker = { Width = 250, Height = 260, MaxSelected = 6 },
 	ShortcutPins = { Size = 46, StartX = 16, PlusY = 148, GoY = 204, ModeY = 260 },
 	AutoMove = { MaxSlots = 3, SampleInterval = 0.03 },
+	FloatingToggle = {
+		Width = 128,
+		Height = 32,
+		StartX = 16,
+		StartY = 320,
+		StepY = 38,
+		DoubleClickWindow = 0.35,
+	},
 
 	Move = {
 		ArriveDistance = 5,
@@ -115,13 +123,20 @@ local Config = {
 	Fly = {
 		DefaultSpeed = 50,
 		DeadZone = 0.05,
-		BobAmplitude = 0.22,
+		BobAmplitude = 0.18,
 		BobFrequency = 5.5,
 		PitchMaxRad = math.rad(28),
 		WallPushAssist = true,
+		VerticalSpeedFactor = 0.85,
 	},
 	Sweep = { BatchSize = 2000 },
 	XRay = { Level = 0.5 },
+	Flashlight = {
+		Brightness = 3.2,
+		ClockTime = 14,
+		LightRange = 140,
+		LightBrightness = 4,
+	},
 
 	HoloChar = {
 		FillColor = Color3.fromRGB(0, 210, 255),
@@ -197,6 +212,7 @@ local Palette = {
 	RecRed = Color3.fromRGB(240, 36, 36),
 	ShortcutRed = Color3.fromRGB(235, 35, 35),
 	ShortcutBlue = Color3.fromRGB(30, 155, 245),
+	GrayNeutral = Color3.fromRGB(140, 140, 140),
 }
 
 -- ------------------------------------------------------------ single-load guard
@@ -622,6 +638,133 @@ local function attachDrag(handle, target, getWidth)
 
 	return state
 end
+
+-- ------------------------------------------- floating feature toggles (FIFO)
+
+local FloatingQueue = {
+	items = {}, -- array of { id, name, button, drag, isOn }
+	byId = {},
+	lastTapAt = 0,
+}
+
+local function relayoutFloatingQueue()
+	local cfg = Config.FloatingToggle
+	for i, entry in ipairs(FloatingQueue.items) do
+		if entry.button and entry.button.Parent then
+			entry.button.Position = UDim2.fromOffset(cfg.StartX, cfg.StartY + (i - 1) * cfg.StepY)
+		end
+	end
+end
+
+local function setFloatingToggleState(id, isOn)
+	local entry = FloatingQueue.byId[id]
+	if not entry or not entry.button then
+		return
+	end
+	entry.isOn = isOn
+	entry.button.Text = string.format("%s: %s", entry.name, isOn and "ON" or "OFF")
+	entry.button.BackgroundColor3 = isOn and Palette.Accent or Palette.SwitchOff
+end
+
+local Manager = { features = {}, byId = {} }
+
+local function ensureFloatingToggle(feature)
+	if feature.actionLabel then
+		return
+	end
+	local existing = FloatingQueue.byId[feature.id]
+	if existing then
+		setFloatingToggleState(feature.id, true)
+		return
+	end
+
+	local cfg = Config.FloatingToggle
+	local btn = new("TextButton", {
+		Name = "Float_" .. feature.id,
+		Size = UDim2.fromOffset(cfg.Width, cfg.Height),
+		BackgroundColor3 = Palette.Accent,
+		BorderSizePixel = 0,
+		AutoButtonColor = false,
+		Text = string.format("%s: ON", feature.name),
+		TextColor3 = Palette.Text,
+		Font = Enum.Font.GothamBold,
+		TextSize = 11,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Active = true,
+		Visible = true,
+		ZIndex = 12,
+	}, screenGui)
+	new("UICorner", { CornerRadius = UDim.new(0, 16) }, btn)
+	new("UIStroke", { Color = Palette.Text, Thickness = 1.5, Transparency = 0.2 }, btn)
+	attachPress(btn)
+
+	local drag = attachDrag(btn, btn, function()
+		return cfg.Width
+	end)
+
+	local entry = {
+		id = feature.id,
+		name = feature.name,
+		button = btn,
+		drag = drag,
+		isOn = true,
+	}
+
+	track(btn.Activated:Connect(function()
+		if drag.moved then
+			return
+		end
+		Manager.set(feature.id, not feature.enabled)
+	end))
+
+	table.insert(FloatingQueue.items, entry)
+	FloatingQueue.byId[feature.id] = entry
+	relayoutFloatingQueue()
+end
+
+local function dismissOldestFloatingToggle()
+	if #FloatingQueue.items == 0 then
+		return false
+	end
+	local oldest = table.remove(FloatingQueue.items, 1)
+	if oldest then
+		FloatingQueue.byId[oldest.id] = nil
+		if oldest.button and oldest.button.Parent then
+			oldest.button:Destroy()
+		end
+		relayoutFloatingQueue()
+		return true
+	end
+	return false
+end
+
+local function clearAllFloatingToggles()
+	for _, entry in ipairs(FloatingQueue.items) do
+		if entry.button and entry.button.Parent then
+			entry.button:Destroy()
+		end
+	end
+	FloatingQueue.items = {}
+	FloatingQueue.byId = {}
+end
+
+-- Double-click anywhere on screen dismisses the oldest floating toggle (FIFO).
+track(UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if gameProcessed then
+		return
+	end
+	local t = input.UserInputType
+	if t ~= Enum.UserInputType.MouseButton1 and t ~= Enum.UserInputType.Touch then
+		return
+	end
+	local now = os.clock()
+	if now - FloatingQueue.lastTapAt <= Config.FloatingToggle.DoubleClickWindow then
+		FloatingQueue.lastTapAt = 0
+		dismissOldestFloatingToggle()
+	else
+		FloatingQueue.lastTapAt = now
+	end
+end))
 
 -- ------------------------------------------------------------------ window
 
@@ -1373,8 +1516,6 @@ function Session:cancel()
 	self.cleanups = {}
 end
 
-local Manager = { features = {}, byId = {} }
-
 function Manager.register(feature)
 	feature.enabled = false
 	table.insert(Manager.features, feature)
@@ -1396,6 +1537,8 @@ function Manager.set(id, on)
 		if feature.ui then
 			feature.ui.setOn(true)
 		end
+		ensureFloatingToggle(feature)
+		setFloatingToggleState(feature.id, true)
 		local ok, err = pcall(feature.start)
 		if not ok then
 			warn("[Burza] " .. feature.name .. " failed to start: " .. tostring(err))
@@ -1404,6 +1547,7 @@ function Manager.set(id, on)
 			if feature.ui then
 				feature.ui.setOn(false)
 			end
+			setFloatingToggleState(feature.id, false)
 			pcall(feature.stop)
 		end
 	else
@@ -1411,6 +1555,7 @@ function Manager.set(id, on)
 		if feature.ui then
 			feature.ui.setOn(false)
 		end
+		setFloatingToggleState(feature.id, false)
 		local ok, err = pcall(feature.stop)
 		if not ok then
 			warn("[Burza] " .. feature.name .. " failed to stop cleanly: " .. tostring(err))
@@ -2456,6 +2601,30 @@ local function runFlightSession(featureId, slot, getTargetSpeed, requireExplicit
 	local elapsed = 0
 	local collide = {}
 	local lastPos = root.Position
+	local verticalInput = 0
+
+	active:connect(UserInputService.InputBegan, function(input, gameProcessed)
+		if gameProcessed then
+			return
+		end
+		if input.KeyCode == Enum.KeyCode.Space or input.KeyCode == Enum.KeyCode.E then
+			verticalInput = 1
+		elseif input.KeyCode == Enum.KeyCode.LeftControl or input.KeyCode == Enum.KeyCode.Q then
+			verticalInput = -1
+		end
+	end)
+
+	active:connect(UserInputService.InputEnded, function(input)
+		if input.KeyCode == Enum.KeyCode.Space or input.KeyCode == Enum.KeyCode.E then
+			if verticalInput > 0 then
+				verticalInput = 0
+			end
+		elseif input.KeyCode == Enum.KeyCode.LeftControl or input.KeyCode == Enum.KeyCode.Q then
+			if verticalInput < 0 then
+				verticalInput = 0
+			end
+		end
+	end)
 
 	local function applyWallhack()
 		local curChar, curHum, curRoot = getParts(LocalPlayer)
@@ -2488,7 +2657,7 @@ local function runFlightSession(featureId, slot, getTargetSpeed, requireExplicit
 		RelativeTo = Enum.ActuatorRelativeTo.World,
 		VelocityConstraintMode = Enum.VelocityConstraintMode.Vector,
 		ForceLimitMode = Enum.ForceLimitMode.Magnitude,
-		MaxForce = math.clamp(mass * 2400, 50000, 300000),
+		MaxForce = math.clamp(mass * 2600, 60000, 350000),
 		VectorVelocity = Vector3.zero,
 	}, root)
 	local ao = new("AlignOrientation", {
@@ -2536,7 +2705,13 @@ local function runFlightSession(featureId, slot, getTargetSpeed, requireExplicit
 		local mv = currentHumanoid.MoveDirection
 		local forwardAmt = mv:Dot(fL)
 		local rightAmt = mv:Dot(fR)
+
+		-- Full 3D camera-aligned direction so aiming down flies smoothly downward.
 		local dir = cf.LookVector * forwardAmt + cf.RightVector * rightAmt
+		if verticalInput ~= 0 then
+			dir = dir + Vector3.new(0, verticalInput * Config.Fly.VerticalSpeedFactor, 0)
+		end
+
 		local moving = dir.Magnitude > Config.Fly.DeadZone
 		if moving then
 			dir = dir.Unit
@@ -2550,19 +2725,15 @@ local function runFlightSession(featureId, slot, getTargetSpeed, requireExplicit
 			elapsed,
 			moving and math.clamp(forwardAmt + 0.65, -1, 1) or 0,
 			targetSpeed,
-			Config.Fly.BobAmplitude * 0.45,
+			Config.Fly.BobAmplitude * 0.35,
 			Config.Fly.BobFrequency,
 			Config.Fly.PitchMaxRad
 		)
 
-		local desiredVel = moving and (dir * targetSpeed + Vector3.new(0, bobY * 6, 0)) or Vector3.zero
-		vel = vel:Lerp(desiredVel, math.clamp(dt * 14, 0, 1))
-		if vel.Y < -20 then
-			vel = Vector3.new(vel.X, -20, vel.Z)
-		end
+		local desiredVel = moving and (dir * targetSpeed + Vector3.new(0, (verticalInput == 0 and bobY * 3 or 0), 0)) or Vector3.zero
+		vel = vel:Lerp(desiredVel, math.clamp(dt * 16, 0, 1))
 		lv.VectorVelocity = vel
 
-		-- Assist noclip saat dinding tebal atau game script menahan LinearVelocity.
 		if Config.Fly.WallPushAssist and moving and dt > 0 then
 			local movedDist = (currentRoot.Position - lastPos).Magnitude
 			local expectedStep = targetSpeed * dt
@@ -2576,13 +2747,6 @@ local function runFlightSession(featureId, slot, getTargetSpeed, requireExplicit
 		local basis = cameraLookBasis(cf, elapsed, moving, forwardAmt)
 		ao.CFrame = ao.CFrame:Lerp(basis, math.clamp(dt * 20, 0, 1))
 
-		if currentRoot.AssemblyLinearVelocity.Y < -20 then
-			currentRoot.AssemblyLinearVelocity = Vector3.new(
-				currentRoot.AssemblyLinearVelocity.X,
-				-20,
-				currentRoot.AssemblyLinearVelocity.Z
-			)
-		end
 		if currentRoot.AssemblyAngularVelocity.Magnitude > 6 then
 			currentRoot.AssemblyAngularVelocity = Vector3.zero
 		end
@@ -2608,7 +2772,7 @@ local function runFlightSession(featureId, slot, getTargetSpeed, requireExplicit
 		if root and root.Parent then
 			root.AssemblyAngularVelocity = Vector3.zero
 			local currentVel = root.AssemblyLinearVelocity
-			local clampedY = math.max(currentVel.Y, -12)
+			local clampedY = math.max(currentVel.Y, -18)
 			local horiz = Vector3.new(currentVel.X, 0, currentVel.Z)
 			if horiz.Magnitude > 38 then
 				horiz = horiz.Unit * 38
@@ -2711,7 +2875,7 @@ local function makeSweepFeature(def)
 	local feature = {
 		id = def.id,
 		category = "bolt",
-		group = def.id,
+		group = def.group or def.id,
 		name = def.name,
 		keywords = def.keywords,
 	}
@@ -2790,53 +2954,194 @@ local function makeSweepFeature(def)
 	return feature
 end
 
-local function reduceGraphics(instance, set)
-	if instance:IsA("BasePart") then
-		if not instance:IsA("Terrain") then
-			set(instance, "Material", Enum.Material.Plastic)
-			set(instance, "Reflectance", 0)
-			set(instance, "CastShadow", false)
-			if instance:IsA("MeshPart") and instance.TextureID ~= "" then
-				set(instance, "TextureID", "")
-			end
-		end
-	elseif instance:IsA("Decal") then
-		set(instance, "Transparency", 1)
-	elseif instance:IsA("ParticleEmitter") or instance:IsA("Trail") or instance:IsA("Beam")
+local function isNonInteractiveObject(instance)
+	return instance:IsA("Decal") or instance:IsA("Texture")
+		or instance:IsA("ParticleEmitter") or instance:IsA("Trail") or instance:IsA("Beam")
 		or instance:IsA("Fire") or instance:IsA("Smoke") or instance:IsA("Sparkles")
-		or instance:IsA("Light") or instance:IsA("PostEffect") then
+		or instance:IsA("Light") or instance:IsA("PostEffect")
+end
+
+-- FPS Booster Tingkat Rendah: haluskan tekstur & hilangkan objek non-interaktif.
+local function smoothLowFps(instance, set)
+	if isNonInteractiveObject(instance) then
 		set(instance, "Enabled", false)
-	elseif instance:IsA("ForceField") then
-		set(instance, "Visible", false)
-	elseif instance:IsA("Atmosphere") then
-		set(instance, "Density", 0)
-		set(instance, "Haze", 0)
+		if instance:IsA("Decal") or instance:IsA("Texture") then
+			set(instance, "Transparency", 1)
+		end
 	elseif instance:IsA("SurfaceAppearance") then
 		set(instance, "Parent", nil)
+	elseif instance:IsA("BasePart") and not instance:IsA("Terrain") then
+		set(instance, "Material", Enum.Material.Plastic)
+		set(instance, "Reflectance", 0)
+		set(instance, "CastShadow", false)
+		if instance:IsA("MeshPart") and instance.TextureID ~= "" then
+			set(instance, "TextureID", "")
+		end
 	end
 end
 
-local function makeFpsBoosterFeature()
+-- FPS Booster Tingkat Tinggi: hilangkan semua objek yang bisa dihilangkan & abu-abu netral.
+local function applyHighFps(instance, set)
+	if isNonInteractiveObject(instance) or instance:IsA("SurfaceAppearance") or instance:IsA("Atmosphere") then
+		set(instance, "Parent", nil)
+	elseif instance:IsA("Accessory") then
+		local char = LocalPlayer.Character
+		if not (char and instance:IsDescendantOf(char)) then
+			set(instance, "Parent", nil)
+		end
+	elseif instance:IsA("BasePart") and not instance:IsA("Terrain") then
+		set(instance, "Material", Enum.Material.SmoothPlastic)
+		set(instance, "Reflectance", 0)
+		set(instance, "CastShadow", false)
+		set(instance, "Color", Palette.GrayNeutral)
+		if instance:IsA("MeshPart") and instance.TextureID ~= "" then
+			set(instance, "TextureID", "")
+		end
+	end
+end
+
+local function makeFpsBoosterLowFeature()
 	return makeSweepFeature({
-		id = "fps_boost",
-		title = "FPS",
-		name = "fps booster",
-		keywords = "fps booster graphics grafik lag texture tekstur effect efek",
+		id = "fps_boost_low",
+		group = "fps_boost",
+		title = "FPS Rendah",
+		name = "fps booster (rendah)",
+		keywords = "fps booster rendah low graphics grafik halus tekstur non-interaktif",
 		roots = function()
 			return { workspace, Lighting }
 		end,
-		apply = reduceGraphics,
+		apply = smoothLowFps,
+	})
+end
+
+local function makeFpsBoosterHighFeature()
+	return makeSweepFeature({
+		id = "fps_boost_high",
+		group = "fps_boost",
+		title = "FPS Tinggi",
+		name = "fps booster (tinggi)",
+		keywords = "fps booster tinggi high abu-abu gray hapus objek bersih",
+		roots = function()
+			return { workspace, Lighting }
+		end,
+		apply = applyHighFps,
 		globals = function(set)
 			set(settings().Rendering, "QualityLevel", Enum.QualityLevel.Level01)
 			set(Lighting, "GlobalShadows", false)
-			local terrain = workspace:FindFirstChildOfClass("Terrain")
-			if terrain then
-				set(terrain, "WaterReflectance", 0)
-				set(terrain, "WaterWaveSize", 0)
-				set(terrain, "WaterWaveSpeed", 0)
-			end
+			set(Lighting, "Brightness", 2)
+			set(Lighting, "Ambient", Palette.GrayNeutral)
+			set(Lighting, "OutdoorAmbient", Palette.GrayNeutral)
+			set(Lighting, "FogEnd", 1e6)
 		end,
 	})
+end
+
+local function makeFlashlightFeature()
+	local feature = {
+		id = "flashlight",
+		category = "bolt",
+		group = "flashlight",
+		name = "flashlight",
+		keywords = "flashlight senter terang gelap cahaya no dark fullbright",
+	}
+	local slot = makeSessionSlot()
+
+	function feature.start()
+		local active = Session.new()
+		slot.session = active
+
+		local savedLighting = {
+			Brightness = Lighting.Brightness,
+			ClockTime = Lighting.ClockTime,
+			Ambient = Lighting.Ambient,
+			OutdoorAmbient = Lighting.OutdoorAmbient,
+			GlobalShadows = Lighting.GlobalShadows,
+			FogStart = Lighting.FogStart,
+			FogEnd = Lighting.FogEnd,
+			ExposureCompensation = Lighting.ExposureCompensation,
+		}
+		local savedEffects = {}
+
+		local function brightenLighting()
+			Lighting.GlobalShadows = false
+			Lighting.Brightness = Config.Flashlight.Brightness
+			Lighting.ClockTime = Config.Flashlight.ClockTime
+			Lighting.Ambient = Color3.new(1, 1, 1)
+			Lighting.OutdoorAmbient = Color3.new(1, 1, 1)
+			Lighting.FogStart = 0
+			Lighting.FogEnd = 1e6
+			Lighting.ExposureCompensation = 0
+
+			for _, child in ipairs(Lighting:GetDescendants()) do
+				if child:IsA("Atmosphere") then
+					if savedEffects[child] == nil then
+						savedEffects[child] = { prop = "Density", val = child.Density }
+					end
+					child.Density = 0
+				elseif child:IsA("ColorCorrectionEffect") or child:IsA("BlurEffect")
+					or child:IsA("SunRaysEffect") or child:IsA("DepthOfFieldEffect") then
+					if savedEffects[child] == nil then
+						savedEffects[child] = { prop = "Enabled", val = child.Enabled }
+					end
+					child.Enabled = false
+				end
+			end
+		end
+
+		local lightPart = nil
+		local function ensureLocalLight()
+			local _, _, root = getParts(LocalPlayer)
+			if not root then
+				return
+			end
+			if not lightPart or not lightPart.Parent then
+				lightPart = new("PointLight", {
+					Name = "BurzaFlashlight",
+					Range = Config.Flashlight.LightRange,
+					Brightness = Config.Flashlight.LightBrightness,
+					Color = Color3.new(1, 1, 1),
+					Shadows = false,
+				}, root)
+			elseif lightPart.Parent ~= root then
+				lightPart.Parent = root
+			end
+		end
+
+		brightenLighting()
+		ensureLocalLight()
+
+		active:connect(RunService.Heartbeat, function()
+			brightenLighting()
+			ensureLocalLight()
+		end)
+
+		active:onCleanup(function()
+			if lightPart and lightPart.Parent then
+				pcall(function() lightPart:Destroy() end)
+			end
+			for obj, info in pairs(savedEffects) do
+				if obj and obj.Parent then
+					pcall(function() obj[info.prop] = info.val end)
+				end
+			end
+			pcall(function()
+				Lighting.Brightness = savedLighting.Brightness
+				Lighting.ClockTime = savedLighting.ClockTime
+				Lighting.Ambient = savedLighting.Ambient
+				Lighting.OutdoorAmbient = savedLighting.OutdoorAmbient
+				Lighting.GlobalShadows = savedLighting.GlobalShadows
+				Lighting.FogStart = savedLighting.FogStart
+				Lighting.FogEnd = savedLighting.FogEnd
+				Lighting.ExposureCompensation = savedLighting.ExposureCompensation
+			end)
+		end)
+	end
+
+	function feature.stop()
+		slot.stop()
+	end
+
+	return feature
 end
 
 local function makeXRayFeature()
@@ -4647,7 +4952,9 @@ Manager.register(makePinSprintFeature({
 Manager.register(makeSpeedFeature())
 Manager.register(makeFlyFeature())
 Manager.register(makeInfiniteJumpFeature())
-Manager.register(makeFpsBoosterFeature())
+Manager.register(makeFpsBoosterLowFeature())
+Manager.register(makeFpsBoosterHighFeature())
+Manager.register(makeFlashlightFeature())
 Manager.register(makeXRayFeature())
 Manager.register(makeHoloCharFeature())
 Manager.register(makeAthenaCharFeature())
@@ -5344,6 +5651,7 @@ local function applyLayout()
 	reclamp(shortcutPlusBtn, Config.ShortcutPins.Size)
 	reclamp(shortcutGoBtn, Config.ShortcutPins.Size)
 	reclamp(shortcutModeBtn, Config.ShortcutPins.Size)
+	relayoutFloatingQueue()
 end
 
 local function bindCamera()
@@ -5392,6 +5700,7 @@ function Burza.getCustomSpeed()
 end
 
 function Burza.destroy()
+	clearAllFloatingToggles()
 	stopAutoSwitchCycle()
 	stopRecordingLoop()
 	stopAutoMovePlayback()
